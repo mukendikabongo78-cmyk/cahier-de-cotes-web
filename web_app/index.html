@@ -1,0 +1,322 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Cahier de Cotes — Grand François</title>
+  <link rel="stylesheet" href="style.css" />
+  <style>
+    .journal-filter-row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      align-items: center;
+    }
+    .journal-filter-row > * {
+      flex: 1 1 135px;
+      min-width: 115px;
+    }
+    .journal-filter-row .btn {
+      flex: 0 0 auto;
+      padding: 10px 16px;
+      font-size: clamp(0.8rem, 1.1vw, 0.95rem);
+      white-space: nowrap;
+    }
+    .journal-table-wrap {
+      width: 100%;
+      overflow-x: auto;
+      border-radius: 8px;
+    }
+    .journal-table {
+      width: 100%;
+      border-collapse: collapse;
+      table-layout: fixed;
+      min-width: 780px;
+      font-size: clamp(0.75rem, 1vw, 0.9rem);
+    }
+    .journal-table th,
+    .journal-table td {
+      border: 1px solid #334155;
+      padding: 4px;
+      text-align: center;
+      vertical-align: middle;
+      overflow: hidden;
+    }
+    .journal-table .col-eleve {
+      width: 24%;
+      min-width: 150px;
+      text-align: left;
+      padding-left: 8px;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .journal-table .col-total {
+      width: 7%;
+      min-width: 56px;
+      font-weight: bold;
+    }
+    .journal-table .label-ligne {
+      text-align: left;
+      padding-left: 8px;
+      font-weight: bold;
+      white-space: nowrap;
+    }
+    .journal-input-head,
+    .journal-input-note {
+      width: 100%;
+      box-sizing: border-box;
+      text-align: center;
+      font-size: clamp(0.68rem, 0.9vw, 0.85rem);
+      padding: 4px 3px;
+      border-radius: 4px;
+      border: 1px solid #475569;
+      background-color: #0f172a;
+      color: #ffffff;
+    }
+    .journal-scroll-box {
+      position: relative;
+      width: 100%;
+      height: 28px;
+      overflow: hidden;
+      border-radius: 4px;
+      border: 1px solid #475569;
+      background-color: #0f172a;
+      box-sizing: border-box;
+    }
+    .journal-filter-row .journal-scroll-box {
+      height: 38px;
+    }
+    .journal-real-input {
+      width: 100%;
+      height: 100%;
+      border: none !important;
+      background: transparent !important;
+      color: #ffffff;
+      padding: 0 5px;
+      font-size: clamp(0.7rem, 0.9vw, 0.85rem);
+      box-sizing: border-box;
+    }
+    .journal-ticker-track {
+      display: none;
+      position: absolute;
+      top: 50%;
+      left: 0;
+      transform: translateY(-50%);
+      white-space: nowrap;
+      color: #ffffff;
+      font-size: clamp(0.7rem, 0.9vw, 0.85rem);
+      padding-left: 6px;
+      cursor: text;
+    }
+    .journal-scroll-box.is-scrolling .journal-real-input {
+      opacity: 0;
+    }
+    .journal-scroll-box.is-scrolling .journal-ticker-track {
+      display: inline-block;
+      animation: journalMarqueeScroll 7s linear infinite;
+    }
+    @keyframes journalMarqueeScroll {
+      0% {
+        transform: translate(0%, -50%);
+      }
+      100% {
+        transform: translate(-50%, -50%);
+      }
+    }
+    @media (max-width: 768px) {
+      .journal-table {
+        min-width: 650px;
+      }
+      .journal-table .col-eleve {
+        min-width: 125px;
+      }
+      .journal-input-head,
+      .journal-input-note,
+      .journal-real-input,
+      .journal-ticker-track {
+        font-size: 0.72rem;
+      }
+    }
+  </style>
+  <script src="https://cdn.jsdelivr.net/npm/jspdf@2.5.1/dist/jspdf.umd.min.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/sql.js/1.10.3/sql-wasm.js"></script>
+</head>
+<body>
+  <!-- Splash Screen (~7 secondes avec photo_prof.jpg) -->
+  <div id="splash-screen" class="splash-screen">
+    <div class="splash-card">
+      <img
+        src="assets/photo_prof.jpg"
+        alt="Grand François"
+        class="splash-avatar"
+      />
+      <div class="splash-badge">Cahier de Cotes</div>
+      <h1>Cahier de Cotes</h1>
+      <p class="splash-author">Développé par Grand François</p>
+      <div class="progress-bar">
+        <div id="splash-progress" class="progress-fill"></div>
+      </div>
+      <p id="splash-status" class="splash-status">Chargement de l'environnement en ligne...</p>
+    </div>
+  </div>
+
+  <!-- Portail Connexion / Abonnement -->
+  <div id="abonnement-gate" class="app-container hidden"></div>
+
+  <!-- Application principale -->
+  <div id="app-container" class="app-container hidden">
+    <!-- Bandeau défilant en haut -->
+    <div class="marquee-bar">
+      <div class="marquee-track">
+        Bienvenue dans l'application Cahier de Cotes développée par Grand François. &nbsp;&nbsp;&bull;&nbsp;&nbsp; Synchronisation Supabase active
+      </div>
+    </div>
+
+    <header class="topbar">
+      <div>
+        <h2 id="titre-onglet">Gestion des Élèves</h2>
+        <span class="subtitle">Cahier de Cotes — Espace Web &amp; Mobile</span>
+      </div>
+      <div style="display:flex; gap:8px; flex-wrap:wrap; align-items:center;">
+        <button type="button" id="btn-refresh" class="btn btn-primary">Actualiser</button>
+        <button type="button" id="btn-import-db" class="btn btn-success">Importer .db</button>
+        <input type="file" id="input-import-db" accept=".db,.sqlite,.sqlite3" style="display:none;" />
+      </div>
+    </header>
+
+    <!-- Barre d'onglets -->
+    <nav class="tabs-bar" aria-label="Navigation principale">
+      <button type="button" class="tab-btn active" data-tab="eleves">Élèves</button>
+      <button type="button" class="tab-btn" data-tab="journal">Journal (A2)</button>
+      <button type="button" class="tab-btn" data-tab="cahier">Cahier (A6)</button>
+      <button type="button" class="tab-btn" data-tab="ecole">École</button>
+      <button type="button" class="tab-btn" data-tab="cartes">Cartes PDF</button>
+    </nav>
+
+    <!-- Onglet 1 : Élèves -->
+    <main id="tab-eleves" class="tab-panel active">
+      <section class="card">
+        <h3>Ajouter un élève</h3>
+        <form id="form-eleve" class="form-grid">
+          <input type="text" id="nom" placeholder="Nom" required />
+          <input type="text" id="postnom" placeholder="Post-nom" />
+          <input type="text" id="prenom" placeholder="Prénom" required />
+          <input type="text" id="classe" placeholder="Classe (ex: 3ème SC)" required />
+          <button type="submit" class="btn btn-success">Enregistrer en ligne</button>
+        </form>
+        <p id="feedback-msg" class="feedback"></p>
+      </section>
+
+      <section class="card">
+        <div class="section-header">
+          <h3>Liste des élèves</h3>
+          <select id="filtre-classe">
+            <option value="Toutes">Toutes les classes</option>
+          </select>
+        </div>
+        <div id="liste-eleves" class="liste-eleves"></div>
+      </section>
+    </main>
+
+    <!-- Onglet 2 : Journal (A2) -->
+    <section id="tab-journal" class="tab-panel card hidden">
+      <h3>Journal des Travaux (Registre A2)</h3>
+      <div class="journal-filter-row">
+        <div id="journal-cours-box" class="journal-scroll-box" title="Cours">
+          <input type="text" id="journal-cours" class="journal-real-input" list="journal-liste-cours" placeholder="Cours (ex: PEDAGOGIE, CIVISME)" value="PEDAGOGIE" />
+          <div class="journal-ticker-track"></div>
+        </div>
+        <datalist id="journal-liste-cours"></datalist>
+        <select id="journal-select-cours" title="Cours enregistrés">
+          <option value="PEDAGOGIE">PEDAGOGIE</option>
+        </select>
+        <input type="number" id="journal-max-periode" placeholder="Max Période" value="40" min="1" />
+        <select id="journal-periode">
+          <option value="P1">Période P1</option>
+          <option value="P2">Période P2</option>
+          <option value="P3">Période P3</option>
+          <option value="P4">Période P4</option>
+        </select>
+        <select id="journal-classe">
+          <option value="Toutes">Toutes les classes</option>
+        </select>
+        <button type="button" id="journal-btn-appliquer" class="btn btn-primary">Appliquer</button>
+      </div>
+
+      <div id="journal-classes-bar" class="tabs-bar" style="margin-top: 10px;"></div>
+
+      <p class="hint-text">
+        Sélectionnez le cours, le maximum de période, la période (P1–P4) et la classe pour préparer les travaux (T1–T10) et la clôture vers le Cahier (A6).
+      </p>
+
+      <div id="journal-grille-container" class="liste-cotes"></div>
+      <div id="journal-apercu" class="liste-cotes hidden"></div>
+
+      <div class="form-grid" style="margin-top: 12px;">
+        <button type="button" id="journal-btn-enregistrer" class="btn btn-success">ENREGISTRER LES TRAVAUX</button>
+        <button type="button" id="journal-btn-cloturer" class="btn btn-primary">CLÔTURER LA PÉRIODE (A6)</button>
+      </div>
+      <p id="journal-feedback" class="feedback"></p>
+    </section>
+
+    <!-- Onglet 3 : Cahier (A6) -->
+    <section id="tab-cahier" class="tab-panel card hidden">
+      <div class="section-header" style="display:flex; justify-content:space-between; align-items:center; gap:10px; flex-wrap:wrap;">
+        <h3>Cahier de Cotes (A6)</h3>
+        <div style="display:flex; gap:8px; flex-wrap:wrap;">
+          <button type="button" id="a6-btn-parametres" class="btn btn-primary">⚙ Paramètres</button>
+          <button type="button" id="a6-btn-export" class="btn btn-success">Imprimer / PDF</button>
+        </div>
+      </div>
+
+      <div id="a6-vue-grille">
+        <div class="journal-filter-row" style="margin-top: 10px;">
+          <input type="text" id="a6-input-cours" list="a6-datalist-cours" placeholder="Nom du cours" value="PEDAGOGIE" />
+          <datalist id="a6-datalist-cours"></datalist>
+          <select id="a6-select-cours" title="Cours enregistrés">
+            <option value="PEDAGOGIE">PEDAGOGIE</option>
+          </select>
+          <button type="button" id="a6-btn-appliquer-cours" class="btn btn-primary">Appliquer Cours</button>
+        </div>
+
+        <div id="a6-classes-bar" class="tabs-bar" style="margin-top: 10px;"></div>
+        <div id="a6-grille-container" class="liste-cotes" style="margin-top: 10px;"></div>
+        <div id="liste-cotes" class="liste-cotes hidden"></div>
+
+        <div style="margin-top: 12px;">
+          <button type="button" id="a6-btn-save-cotes" class="btn btn-success" style="width:100%;">
+            Enregistrer toutes les cotes
+          </button>
+        </div>
+        <p id="a6-feedback" class="feedback"></p>
+      </div>
+
+      <div id="a6-vue-parametres" class="hidden"></div>
+      <div id="a6-vue-export" class="hidden"></div>
+    </section>
+
+    <!-- Onglet 4 : École -->
+    <section id="tab-ecole" class="tab-panel card hidden">
+      <h3>Informations de l'École</h3>
+      <div id="ecole-container" style="margin-top: 10px;"></div>
+      <p id="ecole-feedback" class="feedback"></p>
+    </section>
+
+    <!-- Onglet 5 : Cartes PDF -->
+    <section id="tab-cartes" class="tab-panel card hidden">
+      <h3>Cartes Scolaires PDF</h3>
+      <div id="cartes-container" style="margin-top: 10px;"></div>
+      <p id="cartes-feedback" class="feedback"></p>
+    </section>
+  </div>
+
+  <script src="abonnement_web.js"></script>
+  <script src="ecole.js"></script>
+  <script src="cartes_pdf.js"></script>
+  <script src="cote_a6.js"></script>
+  <script src="journal_a2.js"></script>
+  <script src="sync_web.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>

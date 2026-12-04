@@ -1,0 +1,12 @@
+.env
+.venv/
+.idea/
+build/
+dist/
+dist.zip
+__pycache__/
+*.pyc
+database/
+*.db
+generate_web_code.py
+generate_license.py

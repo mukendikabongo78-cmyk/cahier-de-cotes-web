@@ -1,0 +1,782 @@
+(function () {
+  const NB_EVALUATIONS = 10;
+  let periodeActuelle = "P1";
+  let classeSelectionnee = "";
+  let evaluationsCache = [];
+  let coursEnBaseCache = ["PEDAGOGIE", "EDUCATION CIVIQUE", "MATHEMATIQUES"];
+
+  function obtenirConfigSupabase() {
+    const url =
+      typeof SUPABASE_URL !== "undefined"
+        ? SUPABASE_URL
+        : "https://tnbgpxbxmbxnbicjxebp.supabase.co";
+    const key =
+      typeof SUPABASE_KEY !== "undefined" && SUPABASE_KEY
+        ? SUPABASE_KEY
+        : window.SUPABASE_PUBLISHABLE_KEY || "";
+    return { url, key };
+  }
+
+  function headersJson(key, upsert = false) {
+    const h = {
+      apikey: key,
+      Authorization: `Bearer ${key}`,
+      "Content-Type": "application/json",
+      Prefer: "return=representation",
+    };
+    if (upsert) {
+      h.Prefer = "resolution=merge-duplicates,return=representation";
+    }
+    return h;
+  }
+
+  function obtenirElevesDisponibles() {
+    if (typeof tousLesEleves !== "undefined" && Array.isArray(tousLesEleves)) {
+      return tousLesEleves;
+    }
+    return [];
+  }
+
+  function nomCompletEleve(e) {
+    return `${e.nom || ""} ${e.postnom || ""} ${e.prenom || ""}`.trim() || "Élève";
+  }
+
+  function formaterEntier(val) {
+    if (val === null || val === undefined || val === "") return "";
+    const num = Number(val);
+    if (Number.isNaN(num)) return "";
+    return String(Math.round(num));
+  }
+
+  function lireMaxPeriodeActuel() {
+    const inp = document.getElementById("journal-max-periode");
+    const val = parseFloat(inp ? inp.value : "40");
+    if (Number.isNaN(val) || val <= 0) {
+      if (inp) inp.value = "40";
+      return 40;
+    }
+    return val;
+  }
+
+  function afficherMessageJournal(texte, estErreur = false) {
+    const el = document.getElementById("journal-feedback");
+    if (!el) return;
+    el.textContent = texte;
+    el.style.color = estErreur ? "#f87171" : "#4ade80";
+  }
+
+  function maintenirOngletJournalVisible() {
+    const btnJournal = document.querySelector('.tab-btn[data-tab="journal"]');
+    const panelJournal = document.getElementById("tab-journal");
+    if (btnJournal && btnJournal.classList.contains("active") && panelJournal) {
+      panelJournal.classList.remove("hidden");
+      panelJournal.classList.add("active");
+    }
+  }
+
+  function synchroniserPeriode() {
+    const sel = document.getElementById("journal-periode");
+    if (sel && sel.value !== periodeActuelle) {
+      sel.value = periodeActuelle;
+    }
+  }
+
+  function escapeHtml(str) {
+    return String(str || "")
+      .replace(/&/g, "&amp;")
+      .replace(/"/g, "&quot;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;");
+  }
+
+  // Active une vraie bande défilante animée quand le texte dépasse la case et n'est pas en édition
+  function rafraichirBandeDefilante(wrapperId) {
+    const wrap = document.getElementById(wrapperId);
+    if (!wrap) return;
+    const inputEl = wrap.querySelector("input");
+    const tickerEl = wrap.querySelector(".journal-ticker-track");
+    if (!inputEl || !tickerEl) return;
+
+    const texte = inputEl.value.trim();
+    const estActif = document.activeElement === inputEl;
+
+    if (!texte || estActif) {
+      wrap.classList.remove("is-scrolling");
+      return;
+    }
+
+    // Mesure réelle si le texte dépasse la largeur disponible
+    const mesure = document.createElement("span");
+    mesure.style.position = "fixed";
+    mesure.style.visibility = "hidden";
+    mesure.style.whiteSpace = "nowrap";
+    mesure.style.font = getComputedStyle(inputEl).font;
+    mesure.textContent = texte;
+    document.body.appendChild(mesure);
+    const depasse = mesure.getBoundingClientRect().width > wrap.clientWidth - 8;
+    document.body.removeChild(mesure);
+
+    if (depasse) {
+      tickerEl.textContent = `${texte}   •   ${texte}`;
+      wrap.classList.add("is-scrolling");
+    } else {
+      wrap.classList.remove("is-scrolling");
+    }
+  }
+
+  function lierChampDefilant(wrapperId, onChangeCallback) {
+    const wrap = document.getElementById(wrapperId);
+    if (!wrap) return;
+    const inputEl = wrap.querySelector("input");
+    const tickerEl = wrap.querySelector(".journal-ticker-track");
+    if (!inputEl) return;
+
+    inputEl.addEventListener("focus", () => {
+      wrap.classList.remove("is-scrolling");
+    });
+
+    inputEl.addEventListener("blur", () => {
+      rafraichirBandeDefilante(wrapperId);
+      if (typeof onChangeCallback === "function") onChangeCallback();
+    });
+
+    inputEl.addEventListener("input", () => {
+      if (typeof onChangeCallback === "function") onChangeCallback();
+    });
+
+    if (tickerEl) {
+      tickerEl.addEventListener("click", () => {
+        wrap.classList.remove("is-scrolling");
+        inputEl.focus();
+      });
+    }
+
+    setTimeout(() => rafraichirBandeDefilante(wrapperId), 80);
+  }
+
+  function rendreCelluleDefilante(wrapperId, inputId, classeInput, valeur, placeholder, typeInput = "text", extraAttrs = "") {
+    const safeVal = escapeHtml(valeur);
+    const safePh = escapeHtml(placeholder);
+    return `
+      <div id="${wrapperId}" class="journal-scroll-box" title="${safeVal || safePh}">
+        <input
+          type="${typeInput}"
+          id="${inputId}"
+          class="${classeInput} journal-real-input"
+          placeholder="${safePh}"
+          value="${safeVal}"
+          ${extraAttrs}
+        />
+        <div class="journal-ticker-track"></div>
+      </div>
+    `;
+  }
+
+  async function chargerListeCoursEnBase() {
+    const { url, key } = obtenirConfigSupabase();
+    const setCours = new Set(["PEDAGOGIE", "EDUCATION CIVIQUE", "MATHEMATIQUES"]);
+
+    const coursInputVal = (document.getElementById("journal-cours")?.value || "").trim();
+    if (coursInputVal) setCours.add(coursInputVal);
+
+    if (key) {
+      try {
+        const [resEval, resCotes] = await Promise.all([
+          fetch(`${url}/rest/v1/evaluations?select=cours`, { headers: headersJson(key, false) }),
+          fetch(`${url}/rest/v1/cotes?select=cours`, { headers: headersJson(key, false) }),
+        ]);
+
+        if (resEval.ok) {
+          const rowsEval = await resEval.json();
+          rowsEval.forEach((r) => r.cours && setCours.add(String(r.cours).trim()));
+        }
+        if (resCotes.ok) {
+          const rowsCotes = await resCotes.json();
+          rowsCotes.forEach((r) => r.cours && setCours.add(String(r.cours).trim()));
+        }
+      } catch (_) {
+        // Conserver la liste locale en cas d'indisponibilité réseau ponctuelle
+      }
+    }
+
+    coursEnBaseCache = [...setCours]
+      .filter(Boolean)
+      .sort((a, b) => a.localeCompare(b, "fr"));
+
+    const datalist = document.getElementById("journal-liste-cours");
+    if (datalist) {
+      datalist.innerHTML = coursEnBaseCache
+        .map((c) => `<option value="${escapeHtml(c)}"></option>`)
+        .join("");
+    }
+
+    const selectCours = document.getElementById("journal-select-cours");
+    if (selectCours) {
+      const courant = (document.getElementById("journal-cours")?.value || "PEDAGOGIE").trim();
+      selectCours.innerHTML = coursEnBaseCache
+        .map((c) => {
+          const esc = escapeHtml(c);
+          const sel = c === courant ? "selected" : "";
+          return `<option value="${esc}" ${sel}>${escapeHtml(c)}</option>`;
+        })
+        .join("");
+    }
+
+    rafraichirBandeDefilante("journal-cours-box");
+  }
+
+  function rendreBoutonsClasses() {
+    const container = document.getElementById("journal-classes-bar");
+    if (!container) return;
+
+    const eleves = obtenirElevesDisponibles();
+    const classes = [...new Set(eleves.map((e) => e.classe).filter(Boolean))];
+
+    if (!classes.length) {
+      container.innerHTML = `<span class="hint-text">Aucune classe disponible.</span>`;
+      classeSelectionnee = "";
+      return;
+    }
+
+    const selectClasse = document.getElementById("journal-classe");
+    if (
+      selectClasse &&
+      selectClasse.value &&
+      selectClasse.value !== "Toutes" &&
+      classes.includes(selectClasse.value)
+    ) {
+      classeSelectionnee = selectClasse.value;
+    } else if (!classeSelectionnee || !classes.includes(classeSelectionnee)) {
+      classeSelectionnee = classes[0];
+    }
+
+    container.innerHTML = "";
+    classes.forEach((cl) => {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "tab-btn";
+      btn.textContent = cl;
+      const active = cl === classeSelectionnee;
+      btn.style.backgroundColor = active ? "#2563eb" : "#0f172a";
+      btn.style.borderColor = active ? "#3b82f6" : "#475569";
+      btn.style.color = "#ffffff";
+      btn.addEventListener("click", async () => {
+        classeSelectionnee = cl;
+        if (selectClasse && [...selectClasse.options].some((o) => o.value === cl)) {
+          selectClasse.value = cl;
+        }
+        rendreBoutonsClasses();
+        await chargerEvaluationsEtRendreGrille();
+      });
+      container.appendChild(btn);
+    });
+  }
+
+  async function chargerEvaluationsSupabase(cours, periode) {
+    const { url, key } = obtenirConfigSupabase();
+    if (!key) {
+      evaluationsCache = [];
+      return [];
+    }
+
+    const params = new URLSearchParams({
+      select: "*",
+      cours: `eq.${cours}`,
+      periode: `eq.${periode}`,
+      order: "num_travail.asc",
+    });
+
+    try {
+      const res = await fetch(`${url}/rest/v1/evaluations?${params.toString()}`, {
+        headers: headersJson(key, false),
+      });
+
+      if (!res.ok) {
+        evaluationsCache = [];
+        return [];
+      }
+
+      evaluationsCache = await res.json();
+      return evaluationsCache;
+    } catch (_) {
+      evaluationsCache = [];
+      return [];
+    }
+  }
+
+  function calculerTotalLigne(eleveUuid, maxPeriode) {
+    let totalObtenu = 0;
+    let totalMax = 0;
+
+    for (let i = 0; i < NB_EVALUATIONS; i++) {
+      const inputNote = document.getElementById(`note-${eleveUuid}-${i}`);
+      const inputMax = document.getElementById(`journal-max-${i}`);
+      if (!inputNote || !inputMax) continue;
+
+      const maxVal = parseFloat(inputMax.value);
+      const maxCol = !Number.isNaN(maxVal) && maxVal > 0 ? maxVal : 10;
+      const raw = inputNote.value.trim();
+
+      if (raw !== "") {
+        const noteVal = parseFloat(raw);
+        if (!Number.isNaN(noteVal)) {
+          totalObtenu += noteVal;
+          totalMax += maxCol;
+          inputNote.style.color = noteVal < maxCol / 2 ? "#f87171" : "#ffffff";
+        } else {
+          inputNote.style.color = "#ffffff";
+        }
+      } else {
+        inputNote.style.color = "#ffffff";
+      }
+    }
+
+    const lblTot = document.getElementById(`tot-${eleveUuid}`);
+    if (!lblTot) return 0;
+
+    if (totalMax > 0) {
+      const moyenne = Math.round((totalObtenu / totalMax) * maxPeriode);
+      lblTot.textContent = String(moyenne);
+      lblTot.style.color = moyenne < maxPeriode / 2 ? "#f87171" : "#4ade80";
+      return moyenne;
+    }
+
+    lblTot.textContent = "0";
+    lblTot.style.color = "#ffffff";
+    return 0;
+  }
+
+  function recalculerTousLesTotaux() {
+    const maxPeriode = lireMaxPeriodeActuel();
+    const lblMaxTot = document.getElementById("journal-lbl-max-tot");
+    if (lblMaxTot) {
+      lblMaxTot.textContent = `/${Math.round(maxPeriode)}`;
+    }
+
+    const eleves = obtenirElevesDisponibles().filter((e) => e.classe === classeSelectionnee);
+    eleves.forEach((e) => {
+      if (e.uuid) {
+        calculerTotalLigne(e.uuid, maxPeriode);
+      }
+    });
+  }
+
+  function rendreGrilleJournal() {
+    const container = document.getElementById("journal-grille-container");
+    if (!container) return;
+
+    maintenirOngletJournalVisible();
+    synchroniserPeriode();
+
+    const cours = (document.getElementById("journal-cours")?.value || "PEDAGOGIE").trim();
+    const maxPeriode = lireMaxPeriodeActuel();
+
+    const elevesDispo = obtenirElevesDisponibles();
+    if (!classeSelectionnee && elevesDispo.length > 0) {
+      const premiereClasse = elevesDispo.find((e) => e.classe)?.classe || "";
+      if (premiereClasse) classeSelectionnee = premiereClasse;
+    }
+
+    if (!classeSelectionnee) {
+      container.innerHTML = `<p class="hint-text">Aucune classe disponible pour afficher la grille des travaux (T1–T10).</p>`;
+      return;
+    }
+
+    const elevesClasse = elevesDispo.filter((e) => e.classe === classeSelectionnee);
+
+    const mapDates = {};
+    const mapTravaux = {};
+    const mapMaxs = {};
+    const mapNotes = {};
+
+    for (const row of evaluationsCache) {
+      const numT = Number(row.num_travail);
+      if (!numT || numT < 1 || numT > NB_EVALUATIONS) continue;
+      const idx = numT - 1;
+
+      if (row.date_eval) mapDates[idx] = row.date_eval;
+      if (row.type_travail) mapTravaux[idx] = row.type_travail;
+      if (row.max_note !== null && row.max_note !== undefined) mapMaxs[idx] = row.max_note;
+
+      if (row.eleve_uuid) {
+        if (!mapNotes[row.eleve_uuid]) mapNotes[row.eleve_uuid] = {};
+        mapNotes[row.eleve_uuid][idx] = row.note;
+      }
+    }
+
+    let html = `
+      <div class="journal-table-wrap">
+        <table class="journal-table">
+          <thead>
+            <tr>
+              <th class="col-eleve">Élève (${escapeHtml(classeSelectionnee)})</th>
+              ${Array.from({ length: NB_EVALUATIONS }, (_, i) => `<th>T${i + 1}</th>`).join("")}
+              <th class="col-total">TOT ${periodeActuelle}</th>
+            </tr>
+            <tr>
+              <td class="label-ligne">DATE :</td>
+              ${Array.from({ length: NB_EVALUATIONS }, (_, i) => `
+                <td>
+                  ${rendreCelluleDefilante(
+                    `journal-date-box-${i}`,
+                    `journal-date-${i}`,
+                    "journal-input-head",
+                    mapDates[i] || "",
+                    "JJ/MM",
+                    "text"
+                  )}
+                </td>
+              `).join("")}
+              <td id="journal-lbl-max-tot" class="col-total">/${Math.round(maxPeriode)}</td>
+            </tr>
+            <tr>
+              <td class="label-ligne">TRAVAIL :</td>
+              ${Array.from({ length: NB_EVALUATIONS }, (_, i) => `
+                <td>
+                  ${rendreCelluleDefilante(
+                    `journal-travail-box-${i}`,
+                    `journal-travail-${i}`,
+                    "journal-input-head",
+                    mapTravaux[i] || "",
+                    "Devoir...",
+                    "text"
+                  )}
+                </td>
+              `).join("")}
+              <td class="col-total"></td>
+            </tr>
+            <tr>
+              <td class="label-ligne">MAX :</td>
+              ${Array.from({ length: NB_EVALUATIONS }, (_, i) => `
+                <td>
+                  <input
+                    type="number"
+                    id="journal-max-${i}"
+                    class="journal-input-head journal-max-input"
+                    min="1"
+                    step="any"
+                    value="${formaterEntier(mapMaxs[i] ?? 10) || "10"}"
+                  />
+                </td>
+              `).join("")}
+              <td class="col-total"></td>
+            </tr>
+          </thead>
+          <tbody>
+    `;
+
+    if (!elevesClasse.length) {
+      html += `
+        <tr>
+          <td colspan="${NB_EVALUATIONS + 2}" class="hint-text">
+            Aucun élève enregistré dans la classe ${escapeHtml(classeSelectionnee)} pour ${escapeHtml(cours)}.
+          </td>
+        </tr>
+      `;
+    } else {
+      for (const e of elevesClasse) {
+        const uid = e.uuid || `${e.nom}-${e.prenom}-${e.classe}`;
+        const notesEleve = e.uuid && mapNotes[e.uuid] ? mapNotes[e.uuid] : {};
+        html += `<tr><td class="col-eleve"><strong>${escapeHtml(nomCompletEleve(e))}</strong></td>`;
+
+        for (let i = 0; i < NB_EVALUATIONS; i++) {
+          const valStr = formaterEntier(notesEleve[i]);
+          html += `
+            <td>
+              <input
+                type="number"
+                id="note-${uid}-${i}"
+                class="journal-input-note"
+                step="any"
+                value="${valStr}"
+              />
+            </td>
+          `;
+        }
+
+        html += `<td id="tot-${uid}" class="col-total">0</td></tr>`;
+      }
+    }
+
+    html += `
+          </tbody>
+        </table>
+      </div>
+    `;
+
+    container.innerHTML = html;
+
+    for (let i = 0; i < NB_EVALUATIONS; i++) {
+      lierChampDefilant(`journal-date-box-${i}`);
+      lierChampDefilant(`journal-travail-box-${i}`);
+    }
+
+    document.querySelectorAll(".journal-max-input").forEach((inp) => {
+      inp.addEventListener("input", recalculerTousLesTotaux);
+      inp.addEventListener("change", recalculerTousLesTotaux);
+    });
+
+    document.querySelectorAll(".journal-input-note").forEach((inp) => {
+      inp.addEventListener("input", recalculerTousLesTotaux);
+      inp.addEventListener("change", recalculerTousLesTotaux);
+    });
+
+    recalculerTousLesTotaux();
+  }
+
+  async function chargerEvaluationsEtRendreGrille() {
+    maintenirOngletJournalVisible();
+    rendreBoutonsClasses();
+    await chargerListeCoursEnBase();
+    const cours = (document.getElementById("journal-cours")?.value || "PEDAGOGIE").trim();
+    await chargerEvaluationsSupabase(cours, periodeActuelle);
+    rendreGrilleJournal();
+  }
+
+  async function sauvegarderTravauxJournal(silencieux = false) {
+    const { url, key } = obtenirConfigSupabase();
+    if (!key) {
+      afficherMessageJournal("Clé Supabase manquante dans app.js.", true);
+      return false;
+    }
+
+    const cours = (document.getElementById("journal-cours")?.value || "PEDAGOGIE").trim();
+    if (!cours || !classeSelectionnee) {
+      afficherMessageJournal("Veuillez renseigner un cours et sélectionner une classe.", true);
+      return false;
+    }
+
+    const elevesClasse = obtenirElevesDisponibles().filter(
+      (e) => e.classe === classeSelectionnee && e.uuid
+    );
+
+    const rowsToUpsert = [];
+    const suppressions = [];
+
+    for (const e of elevesClasse) {
+      for (let i = 0; i < NB_EVALUATIONS; i++) {
+        const numTravail = i + 1;
+        const inputNote = document.getElementById(`note-${e.uuid}-${i}`);
+        if (!inputNote) continue;
+
+        const rawNote = inputNote.value.trim();
+        const dateEval = (document.getElementById(`journal-date-${i}`)?.value || "").trim();
+        const typeTravail =
+          (document.getElementById(`journal-travail-${i}`)?.value || "").trim() ||
+          `Travail ${numTravail}`;
+        const maxVal = parseFloat(document.getElementById(`journal-max-${i}`)?.value || "10");
+        const maxNote = !Number.isNaN(maxVal) && maxVal > 0 ? maxVal : 10;
+
+        if (rawNote !== "") {
+          const noteNum = parseFloat(rawNote);
+          if (!Number.isNaN(noteNum)) {
+            rowsToUpsert.push({
+              eleve_uuid: e.uuid,
+              cours,
+              periode: periodeActuelle,
+              num_travail: numTravail,
+              date_eval: dateEval,
+              type_travail: typeTravail,
+              note: noteNum,
+              max_note: maxNote,
+              updated_at: new Date().toISOString(),
+            });
+          }
+        } else {
+          suppressions.push({ eleve_uuid: e.uuid, num_travail: numTravail });
+        }
+      }
+    }
+
+    try {
+      if (rowsToUpsert.length > 0) {
+        const resUpsert = await fetch(
+          `${url}/rest/v1/evaluations?on_conflict=eleve_uuid,cours,periode,num_travail`,
+          {
+            method: "POST",
+            headers: headersJson(key, true),
+            body: JSON.stringify(rowsToUpsert),
+          }
+        );
+        if (!resUpsert.ok) {
+          const errText = await resUpsert.text();
+          afficherMessageJournal(`Erreur sauvegarde travaux : ${errText}`, true);
+          return false;
+        }
+      }
+
+      for (const sup of suppressions) {
+        const delUrl =
+          `${url}/rest/v1/evaluations?eleve_uuid=eq.${encodeURIComponent(sup.eleve_uuid)}` +
+          `&cours=eq.${encodeURIComponent(cours)}` +
+          `&periode=eq.${encodeURIComponent(periodeActuelle)}` +
+          `&num_travail=eq.${sup.num_travail}`;
+        await fetch(delUrl, {
+          method: "DELETE",
+          headers: headersJson(key, false),
+        });
+      }
+
+      await chargerEvaluationsSupabase(cours, periodeActuelle);
+      await chargerListeCoursEnBase();
+      rendreGrilleJournal();
+      if (!silencieux) {
+        afficherMessageJournal(
+          `Travaux enregistrés pour ${cours} (${periodeActuelle} — ${classeSelectionnee}).`
+        );
+      }
+      return true;
+    } catch (err) {
+      afficherMessageJournal(`Erreur réseau : ${err.message}`, true);
+      return false;
+    }
+  }
+
+  async function cloturerPeriodeVersA6() {
+    const ok = await sauvegarderTravauxJournal(true);
+    if (!ok) return;
+
+    const { url, key } = obtenirConfigSupabase();
+    const cours = (document.getElementById("journal-cours")?.value || "PEDAGOGIE").trim();
+    const maxPeriode = lireMaxPeriodeActuel();
+
+    const colonnePeriode = {
+      P1: "p1",
+      P2: "p2",
+      P3: "p3",
+      P4: "p4",
+    }[periodeActuelle];
+
+    if (!colonnePeriode) {
+      afficherMessageJournal("Période invalide pour la clôture.", true);
+      return;
+    }
+
+    const elevesClasse = obtenirElevesDisponibles().filter(
+      (e) => e.classe === classeSelectionnee && e.uuid
+    );
+
+    const cotesPayload = elevesClasse.map((e) => {
+      const notePeriode = calculerTotalLigne(e.uuid, maxPeriode);
+      return {
+        uuid: `${e.uuid}_${cours}`,
+        eleve_uuid: e.uuid,
+        cours,
+        [colonnePeriode]: notePeriode,
+        max_periode: maxPeriode,
+        updated_at: new Date().toISOString(),
+      };
+    });
+
+    if (!cotesPayload.length) {
+      afficherMessageJournal("Aucun élève à clôturer vers le Cahier (A6).", true);
+      return;
+    }
+
+    try {
+      const resCotes = await fetch(`${url}/rest/v1/cotes?on_conflict=uuid`, {
+        method: "POST",
+        headers: headersJson(key, true),
+        body: JSON.stringify(cotesPayload),
+      });
+
+      if (!resCotes.ok) {
+        const errTxt = await resCotes.text();
+        afficherMessageJournal(`Erreur clôture Cahier (A6) : ${errTxt}`, true);
+        return;
+      }
+
+      if (typeof chargerDonnees === "function") {
+        await chargerDonnees();
+      }
+      maintenirOngletJournalVisible();
+
+      afficherMessageJournal(
+        `Période ${periodeActuelle} clôturée et envoyée vers le Cahier (A6) pour ${cours} (${classeSelectionnee}).`
+      );
+    } catch (err) {
+      afficherMessageJournal(`Erreur lors de la clôture : ${err.message}`, true);
+    }
+  }
+
+  function initialiserEventsJournal() {
+    const selPeriode = document.getElementById("journal-periode");
+    if (selPeriode) {
+      periodeActuelle = selPeriode.value || "P1";
+      selPeriode.addEventListener("change", async () => {
+        periodeActuelle = selPeriode.value;
+        await chargerEvaluationsEtRendreGrille();
+      });
+    }
+
+    const selCours = document.getElementById("journal-select-cours");
+    if (selCours) {
+      selCours.addEventListener("change", async () => {
+        const inpCours = document.getElementById("journal-cours");
+        if (inpCours && selCours.value) {
+          inpCours.value = selCours.value;
+          rafraichirBandeDefilante("journal-cours-box");
+        }
+        await chargerEvaluationsEtRendreGrille();
+      });
+    }
+
+    lierChampDefilant("journal-cours-box");
+
+    const selClasse = document.getElementById("journal-classe");
+    if (selClasse) {
+      selClasse.addEventListener("change", async () => {
+        if (selClasse.value && selClasse.value !== "Toutes") {
+          classeSelectionnee = selClasse.value;
+        }
+        rendreBoutonsClasses();
+        await chargerEvaluationsEtRendreGrille();
+      });
+    }
+
+    const btnAppliquer = document.getElementById("journal-btn-appliquer");
+    if (btnAppliquer) {
+      btnAppliquer.addEventListener("click", async () => {
+        lireMaxPeriodeActuel();
+        await chargerEvaluationsEtRendreGrille();
+      });
+    }
+
+    const maxPeriodeInput = document.getElementById("journal-max-periode");
+    if (maxPeriodeInput) {
+      maxPeriodeInput.addEventListener("input", recalculerTousLesTotaux);
+      maxPeriodeInput.addEventListener("change", recalculerTousLesTotaux);
+    }
+
+    const btnEnregistrer = document.getElementById("journal-btn-enregistrer");
+    if (btnEnregistrer) {
+      btnEnregistrer.addEventListener("click", () => sauvegarderTravauxJournal(false));
+    }
+
+    const btnCloturer = document.getElementById("journal-btn-cloturer");
+    if (btnCloturer) {
+      btnCloturer.addEventListener("click", cloturerPeriodeVersA6);
+    }
+
+    document.querySelectorAll('.tab-btn[data-tab="journal"]').forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        await chargerEvaluationsEtRendreGrille();
+      });
+    });
+
+    synchroniserPeriode();
+    chargerListeCoursEnBase();
+  }
+
+  window.JournalA2 = {
+    rafraichir: chargerEvaluationsEtRendreGrille,
+    recalculer: recalculerTousLesTotaux,
+  };
+
+  window.addEventListener("DOMContentLoaded", () => {
+    initialiserEventsJournal();
+    setTimeout(() => {
+      chargerEvaluationsEtRendreGrille();
+    }, 450);
+  });
+})();
