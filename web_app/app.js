@@ -4,6 +4,7 @@ const SUPABASE_KEY = "sb_publishable_wV9wKO0zNVTcqF8aRQUZBQ_etJELz4S";
 
 let tousLesEleves = [];
 let toutesLesCotes = [];
+let eleveEnCoursModification = null;
 
 const TITRES_ONGLETS = {
   eleves: "Gestion des Élèves",
@@ -132,6 +133,7 @@ async function chargerDonnees() {
 
     remplirFiltreClasses("filtre-classe", tousLesEleves);
     remplirFiltreClasses("journal-classe", tousLesEleves);
+    mettreAJourBoutonClasse();
     afficherEleves();
     afficherCotes(toutesLesCotes);
     afficherApercuJournal();
@@ -158,6 +160,171 @@ function remplirFiltreClasses(selectId, eleves) {
   }
 }
 
+function mettreAJourBoutonClasse() {
+  const btnSupprClasse = document.getElementById("btn-supprimer-classe");
+  const filtreSelect = document.getElementById("filtre-classe");
+  if (!btnSupprClasse || !filtreSelect) return;
+
+  const classeChoisie = filtreSelect.value;
+  btnSupprClasse.disabled = !classeChoisie || classeChoisie === "Toutes";
+  btnSupprClasse.textContent =
+    classeChoisie && classeChoisie !== "Toutes"
+      ? `Supprimer la classe (${classeChoisie})`
+      : "Supprimer la classe sélectionnée";
+}
+
+function echapperHtml(valeur) {
+  return String(valeur ?? "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
+}
+
+function trouverEleveParCle(cleEncoded) {
+  const cle = decodeURIComponent(cleEncoded || "");
+  return tousLesEleves.find((e, idx) => {
+    const ref = e.uuid || e.id || `${e.nom || ""}|${e.postnom || ""}|${e.prenom || ""}|${e.classe || ""}|${idx}`;
+    return String(ref) === cle;
+  });
+}
+
+function preparerModificationEleve(cleEncoded) {
+  const eleve = trouverEleveParCle(cleEncoded);
+  if (!eleve) return;
+
+  eleveEnCoursModification = eleve;
+  document.getElementById("nom").value = eleve.nom || "";
+  document.getElementById("postnom").value = eleve.postnom || "";
+  document.getElementById("prenom").value = eleve.prenom || "";
+  document.getElementById("classe").value = eleve.classe || "";
+
+  const btnSubmit = document.querySelector("#form-eleve button[type='submit']");
+  if (btnSubmit) {
+    btnSubmit.textContent = "Mettre à jour l'élève";
+  }
+
+  let btnAnnuler = document.getElementById("btn-annuler-modif-eleve");
+  if (!btnAnnuler && btnSubmit && btnSubmit.parentElement) {
+    btnAnnuler = document.createElement("button");
+    btnAnnuler.type = "button";
+    btnAnnuler.id = "btn-annuler-modif-eleve";
+    btnAnnuler.className = "btn btn-primary";
+    btnAnnuler.textContent = "Annuler";
+    btnAnnuler.addEventListener("click", reinitialiserFormulaireEleve);
+    btnSubmit.parentElement.appendChild(btnAnnuler);
+  }
+  if (btnAnnuler) {
+    btnAnnuler.classList.remove("hidden");
+  }
+
+  const feedback = document.getElementById("feedback-msg");
+  if (feedback) {
+    feedback.textContent = `Modification en cours : ${[eleve.nom, eleve.postnom, eleve.prenom].filter(Boolean).join(" ")}`;
+  }
+
+  document.getElementById("form-eleve").scrollIntoView({ behavior: "smooth", block: "center" });
+}
+
+function reinitialiserFormulaireEleve() {
+  eleveEnCoursModification = null;
+  const form = document.getElementById("form-eleve");
+  if (form) form.reset();
+
+  const btnSubmit = document.querySelector("#form-eleve button[type='submit']");
+  if (btnSubmit) {
+    btnSubmit.textContent = "Enregistrer en ligne";
+  }
+
+  const btnAnnuler = document.getElementById("btn-annuler-modif-eleve");
+  if (btnAnnuler) {
+    btnAnnuler.classList.add("hidden");
+  }
+}
+
+async function supprimerEleve(cleEncoded) {
+  const eleve = trouverEleveParCle(cleEncoded);
+  const feedback = document.getElementById("feedback-msg");
+  if (!eleve) return;
+
+  const identite = [eleve.nom, eleve.postnom, eleve.prenom].filter(Boolean).join(" ") || "cet élève";
+  const confirme = window.confirm(`Voulez-vous vraiment supprimer ${identite} (${eleve.classe || ""}) ?`);
+  if (!confirme) return;
+
+  try {
+    let urlDelete = "";
+    if (eleve.id !== undefined && eleve.id !== null) {
+      urlDelete = `${SUPABASE_URL}/rest/v1/eleves?id=eq.${encodeURIComponent(eleve.id)}`;
+    } else if (eleve.uuid) {
+      urlDelete = `${SUPABASE_URL}/rest/v1/eleves?uuid=eq.${encodeURIComponent(eleve.uuid)}`;
+    } else {
+      const params = [
+        `nom=eq.${encodeURIComponent(eleve.nom || "")}`,
+        `prenom=eq.${encodeURIComponent(eleve.prenom || "")}`,
+        `classe=eq.${encodeURIComponent(eleve.classe || "")}`,
+      ].join("&");
+      urlDelete = `${SUPABASE_URL}/rest/v1/eleves?${params}`;
+    }
+
+    const res = await fetch(urlDelete, {
+      method: "DELETE",
+      headers: headersSupabase(),
+    });
+
+    if (!res.ok) {
+      if (feedback) feedback.textContent = "Erreur lors de la suppression de l'élève.";
+      return;
+    }
+
+    if (eleveEnCoursModification === eleve) {
+      reinitialiserFormulaireEleve();
+    }
+    if (feedback) feedback.textContent = `Élève « ${identite} » supprimé.`;
+    await chargerDonnees();
+  } catch (err) {
+    if (feedback) feedback.textContent = `Erreur suppression : ${err.message}`;
+  }
+}
+
+async function supprimerClasseSelectionnee() {
+  const filtreSelect = document.getElementById("filtre-classe");
+  const feedback = document.getElementById("feedback-msg");
+  const classeChoisie = filtreSelect ? filtreSelect.value : "Toutes";
+
+  if (!classeChoisie || classeChoisie === "Toutes") {
+    if (feedback) {
+      feedback.textContent = "Sélectionnez d'abord une classe précise (autre que « Toutes les classes ») avant de supprimer.";
+    }
+    return;
+  }
+
+  const confirme = window.confirm(
+    `Attention : voulez-vous supprimer la classe « ${classeChoisie} » et tous les élèves associés à cette classe ?`
+  );
+  if (!confirme) return;
+
+  try {
+    const res = await fetch(
+      `${SUPABASE_URL}/rest/v1/eleves?classe=eq.${encodeURIComponent(classeChoisie)}`,
+      {
+        method: "DELETE",
+        headers: headersSupabase(),
+      }
+    );
+
+    if (!res.ok) {
+      if (feedback) feedback.textContent = `Erreur lors de la suppression de la classe « ${classeChoisie} ».`;
+      return;
+    }
+
+    if (filtreSelect) filtreSelect.value = "Toutes";
+    if (feedback) feedback.textContent = `Classe « ${classeChoisie} » supprimée avec succès.`;
+    await chargerDonnees();
+  } catch (err) {
+    if (feedback) feedback.textContent = `Erreur suppression classe : ${err.message}`;
+  }
+}
+
 function afficherEleves() {
   const filtre = document.getElementById("filtre-classe").value;
   const container = document.getElementById("liste-eleves");
@@ -172,16 +339,32 @@ function afficherEleves() {
   }
 
   container.innerHTML = filtres
-    .map((e) => {
+    .map((e, idx) => {
       const identite = `${e.nom || ""} ${e.postnom || ""} ${e.prenom || ""}`.trim();
+      const ref = e.uuid || e.id || `${e.nom || ""}|${e.postnom || ""}|${e.prenom || ""}|${e.classe || ""}|${idx}`;
+      const cleEncoded = encodeURIComponent(String(ref));
       return `
-        <div class="item-row">
-          <strong>• ${identite}</strong>
-          <span class="badge-classe">${e.classe || ""}</span>
+        <div class="item-row" style="display:flex; justify-content:space-between; align-items:center; gap:10px; flex-wrap:wrap;">
+          <div>
+            <strong>• ${echapperHtml(identite)}</strong>
+            <span class="badge-classe">${echapperHtml(e.classe || "")}</span>
+          </div>
+          <div style="display:flex; gap:6px; align-items:center;">
+            <button type="button" class="btn btn-primary btn-modifier-eleve" data-ref="${cleEncoded}">Modifier</button>
+            <button type="button" class="btn btn-danger btn-supprimer-eleve" data-ref="${cleEncoded}" style="background-color:#dc2626; color:#ffffff;">Supprimer</button>
+          </div>
         </div>
       `;
     })
     .join("");
+
+  container.querySelectorAll(".btn-modifier-eleve").forEach((btn) => {
+    btn.addEventListener("click", () => preparerModificationEleve(btn.dataset.ref));
+  });
+
+  container.querySelectorAll(".btn-supprimer-eleve").forEach((btn) => {
+    btn.addEventListener("click", () => supprimerEleve(btn.dataset.ref));
+  });
 }
 
 function afficherCotes(cotes) {
@@ -259,6 +442,37 @@ document.getElementById("form-eleve").addEventListener("submit", async (e) => {
   const prenom = document.getElementById("prenom").value.trim();
   const classe = document.getElementById("classe").value.trim();
 
+  if (eleveEnCoursModification) {
+    let urlPatch = "";
+    if (eleveEnCoursModification.id !== undefined && eleveEnCoursModification.id !== null) {
+      urlPatch = `${SUPABASE_URL}/rest/v1/eleves?id=eq.${encodeURIComponent(eleveEnCoursModification.id)}`;
+    } else if (eleveEnCoursModification.uuid) {
+      urlPatch = `${SUPABASE_URL}/rest/v1/eleves?uuid=eq.${encodeURIComponent(eleveEnCoursModification.uuid)}`;
+    } else {
+      const params = [
+        `nom=eq.${encodeURIComponent(eleveEnCoursModification.nom || "")}`,
+        `prenom=eq.${encodeURIComponent(eleveEnCoursModification.prenom || "")}`,
+        `classe=eq.${encodeURIComponent(eleveEnCoursModification.classe || "")}`,
+      ].join("&");
+      urlPatch = `${SUPABASE_URL}/rest/v1/eleves?${params}`;
+    }
+
+    const resPatch = await fetch(urlPatch, {
+      method: "PATCH",
+      headers: headersSupabase(),
+      body: JSON.stringify({ nom, postnom, prenom, classe }),
+    });
+
+    if (resPatch.ok) {
+      reinitialiserFormulaireEleve();
+      feedback.textContent = "Élève modifié et synchronisé en ligne.";
+      await chargerDonnees();
+    } else {
+      feedback.textContent = "Erreur lors de la modification en ligne.";
+    }
+    return;
+  }
+
   const uuid = await genererUuidV5(nom, prenom, classe);
 
   const res = await fetch(`${SUPABASE_URL}/rest/v1/eleves?on_conflict=uuid`, {
@@ -271,7 +485,7 @@ document.getElementById("form-eleve").addEventListener("submit", async (e) => {
   });
 
   if (res.ok) {
-    e.target.reset();
+    reinitialiserFormulaireEleve();
     feedback.textContent = "Élève enregistré et synchronisé en ligne.";
     await chargerDonnees();
   } else {
@@ -279,7 +493,16 @@ document.getElementById("form-eleve").addEventListener("submit", async (e) => {
   }
 });
 
-document.getElementById("filtre-classe").addEventListener("change", afficherEleves);
+document.getElementById("filtre-classe").addEventListener("change", () => {
+  mettreAJourBoutonClasse();
+  afficherEleves();
+});
+
+const btnSupprClasseEl = document.getElementById("btn-supprimer-classe");
+if (btnSupprClasseEl) {
+  btnSupprClasseEl.addEventListener("click", supprimerClasseSelectionnee);
+}
+
 document.getElementById("btn-refresh").addEventListener("click", chargerDonnees);
 
 ["journal-cours", "journal-max-periode", "journal-periode", "journal-classe"].forEach((id) => {

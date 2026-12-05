@@ -209,11 +209,16 @@
       </section>
 
       <section class="card">
-        <div class="section-header">
+        <div class="section-header" style="display:flex; justify-content:space-between; align-items:center; gap:10px; flex-wrap:wrap;">
           <h3>Liste des élèves</h3>
-          <select id="filtre-classe">
-            <option value="Toutes">Toutes les classes</option>
-          </select>
+          <div style="display:flex; gap:8px; flex-wrap:wrap; align-items:center;">
+            <select id="filtre-classe">
+              <option value="Toutes">Toutes les classes</option>
+            </select>
+            <button type="button" id="btn-supprimer-classe" class="btn" style="background-color:#dc2626; color:#ffffff;" disabled>
+              Supprimer la classe sélectionnée
+            </button>
+          </div>
         </div>
         <div id="liste-eleves" class="liste-eleves"></div>
       </section>
