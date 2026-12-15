@@ -32,78 +32,176 @@
     }
   }
 
-  function telechargerSauvegardeJson(eleves, cotes) {
+  function declencherTelechargement(contenu, nomFichier, typeMime) {
     try {
-      const annee = new Date().getFullYear();
-      const blob = new Blob(
-        [
-          JSON.stringify(
-            {
-              annee,
-              date_restauration: new Date().toISOString(),
-              eleves: Array.isArray(eleves) ? eleves : [],
-              cotes: Array.isArray(cotes) ? cotes : [],
-            },
-            null,
-            2
-          ),
-        ],
-        { type: "application/json" }
-      );
+      const blob = new Blob([contenu], { type: typeMime });
       const urlObj = URL.createObjectURL(blob);
       const a = document.createElement("a");
       a.href = urlObj;
-      a.download = `archive_cahier_cotes_${annee}.json`;
+      a.download = nomFichier;
       document.body.appendChild(a);
       a.click();
       a.remove();
-      setTimeout(() => URL.revokeObjectURL(urlObj), 1000);
+      setTimeout(() => URL.revokeObjectURL(urlObj), 1200);
     } catch (_) {}
   }
 
-  async function restaurerApplicationEnLigne() {
+  function telechargerArchivesAnnee(eleves, cotes) {
     const annee = new Date().getFullYear();
-    const confirme = window.confirm(
-      `ATTENTION : Cette action va remettre votre application à zéro pour l'année ${annee} et supprimer les données de travail (élèves, cotes, etc.) dans Supabase.\n\nVoulez-vous vraiment continuer ?`
+    const listeEleves = Array.isArray(eleves) ? eleves : [];
+    const listeCotes = Array.isArray(cotes) ? cotes : [];
+
+    // 1. Archive JSON complète pour réimportation
+    declencherTelechargement(
+      JSON.stringify(
+        {
+          annee,
+          date_archivage: new Date().toISOString(),
+          eleves: listeEleves,
+          cotes: listeCotes,
+        },
+        null,
+        2
+      ),
+      `archive_cahier_cotes_${annee}.json`,
+      "application/json;charset=utf-8"
     );
-    if (!confirme) return;
 
-    const { url, key } = configSupabase();
-    if (!key) {
-      afficherStatutSync("Clé Supabase manquante pour restaurer l'application.", true);
-      return;
+    // 2. Fichier CSV par classe (ouvrable dans Excel / réimportable)
+    const lignesCsv = ["\uFEFFClasse;Nom;Post-nom;Prenom"];
+    const tries = [...listeEleves].sort((a, b) =>
+      String(a.classe || "").localeCompare(String(b.classe || ""))
+    );
+    for (const e of tries) {
+      const esc = (v) => `"${String(v || "").replace(/"/g, '""')}"`;
+      lignesCsv.push(`${esc(e.classe)};${esc(e.nom)};${esc(e.postnom)};${esc(e.prenom)}`);
     }
+    declencherTelechargement(
+      lignesCsv.join("\n"),
+      `eleves_par_classe_${annee}.csv`,
+      "text/csv;charset=utf-8"
+    );
+  }
 
-    afficherStatutSync("Sauvegarde de secours et remise à zéro en cours...");
+  function fermerModaleRestauration() {
+    const modal = document.getElementById("modal-restauration-web");
+    if (modal) {
+      modal.remove();
+    }
+  }
 
-    try {
-      const [resEl, resCo] = await Promise.all([
-        fetch(`${url}/rest/v1/eleves?select=*`, { headers: headersApi(key, false) }),
-        fetch(`${url}/rest/v1/cotes?select=*`, { headers: headersApi(key, false) }),
-      ]);
-      const elevesAvant = resEl.ok ? await resEl.json() : [];
-      const cotesAvant = resCo.ok ? await resCo.json() : [];
-      telechargerSauvegardeJson(elevesAvant, cotesAvant);
+  function ouvrirModaleRestauration() {
+    fermerModaleRestauration();
+    const annee = new Date().getFullYear();
 
-      await fetch(`${url}/rest/v1/cotes?id=gt.0`, {
-        method: "DELETE",
-        headers: headersApi(key, false),
-      });
-      await fetch(`${url}/rest/v1/eleves?id=gt.0`, {
-        method: "DELETE",
-        headers: headersApi(key, false),
-      });
+    const overlay = document.createElement("div");
+    overlay.id = "modal-restauration-web";
+    overlay.style.cssText = [
+      "position:fixed",
+      "inset:0",
+      "background:rgba(2,6,23,0.82)",
+      "display:flex",
+      "align-items:center",
+      "justify-content:center",
+      "z-index:9999",
+      "padding:16px",
+    ].join(";");
 
-      if (typeof reinitialiserFormulaireEleve === "function") {
-        reinitialiserFormulaireEleve();
-      }
-      await actualiserDonneesEnLigne();
-      afficherStatutSync(
-        `Application restaurée à zéro (${annee}). Une sauvegarde archive_cahier_cotes_${annee}.json a été générée.`
+    const carte = document.createElement("div");
+    carte.style.cssText = [
+      "background:#0f172a",
+      "border:1px solid #334155",
+      "border-radius:12px",
+      "max-width:480px",
+      "width:100%",
+      "padding:20px",
+      "color:#f8fafc",
+      "box-shadow:0 20px 45px rgba(0,0,0,0.6)",
+      "display:flex",
+      "flex-direction:column",
+      "gap:12px",
+    ].join(";");
+
+    carte.innerHTML = `
+      <h3 style="margin:0; font-size:1.1rem; color:#f97316;">Nouvelle Année / Restauration (${annee})</h3>
+      <p style="margin:0; font-size:0.9rem; color:#cbd5e1; line-height:1.45;">
+        Choisissez une option :<br/>
+        <strong>1. Archiver &amp; Vider :</strong> crée les fichiers d'archive (.json et .csv) sur votre appareil/téléphone puis remet les données de travail à zéro.<br/>
+        <strong>2. Importer une archive :</strong> ouvre l'explorateur de fichiers pour réimporter un fichier (.json, .csv ou .db).
+      </p>
+      <div id="modal-restaurer-feedback" style="font-size:0.85rem; color:#4ade80; min-height:18px;"></div>
+      <button type="button" id="btn-opt-archiver-vider" class="btn" style="background:#c2410c; color:#fff; width:100%; padding:10px 14px; font-weight:bold;">
+        1. Archiver (créer fichier) &amp; Vider (Nouvelle année)
+      </button>
+      <button type="button" id="btn-opt-importer-archive" class="btn btn-primary" style="width:100%; padding:10px 14px; font-weight:bold;">
+        2. Importer une archive (.json / .csv / .db)
+      </button>
+      <button type="button" id="btn-opt-fermer-modale" class="btn" style="background:#334155; color:#fff; width:100%; padding:9px 14px;">
+        Fermer
+      </button>
+    `;
+
+    overlay.appendChild(carte);
+    document.body.appendChild(overlay);
+
+    document.getElementById("btn-opt-fermer-modale")?.addEventListener("click", fermerModaleRestauration);
+
+    document.getElementById("btn-opt-importer-archive")?.addEventListener("click", () => {
+      fermerModaleRestauration();
+      document.getElementById("input-import-db")?.click();
+    });
+
+    document.getElementById("btn-opt-archiver-vider")?.addEventListener("click", async () => {
+      const confirme = window.confirm(
+        `ATTENTION : Cette action va créer les fichiers d'archive de l'année ${annee} sur votre appareil et vider les élèves et cotes actuels dans Supabase.\n\nConfirmez-vous la remise à zéro ?`
       );
-    } catch (err) {
-      afficherStatutSync(`Erreur lors de la restauration : ${err.message}`, true);
-    }
+      if (!confirme) return;
+
+      const { url, key } = configSupabase();
+      if (!key) {
+        afficherStatutSync("Clé Supabase manquante pour restaurer l'application.", true);
+        fermerModaleRestauration();
+        return;
+      }
+
+      const fbModal = document.getElementById("modal-restaurer-feedback");
+      if (fbModal) fbModal.textContent = "Création des fichiers d'archive et remise à zéro...";
+
+      try {
+        const [resEl, resCo] = await Promise.all([
+          fetch(`${url}/rest/v1/eleves?select=*`, { headers: headersApi(key, false) }),
+          fetch(`${url}/rest/v1/cotes?select=*`, { headers: headersApi(key, false) }),
+        ]);
+        const elevesAvant = resEl.ok ? await resEl.json() : [];
+        const cotesAvant = resCo.ok ? await resCo.json() : [];
+
+        telechargerArchivesAnnee(elevesAvant, cotesAvant);
+
+        await fetch(`${url}/rest/v1/cotes?id=gt.0`, {
+          method: "DELETE",
+          headers: headersApi(key, false),
+        });
+        await fetch(`${url}/rest/v1/eleves?id=gt.0`, {
+          method: "DELETE",
+          headers: headersApi(key, false),
+        });
+
+        if (typeof reinitialiserFormulaireEleve === "function") {
+          reinitialiserFormulaireEleve();
+        }
+        await actualiserDonneesEnLigne();
+        fermerModaleRestauration();
+        afficherStatutSync(
+          `Archive créée et base remise à zéro pour l'année ${annee}. Vous pouvez réimporter le fichier à tout moment.`
+        );
+      } catch (err) {
+        if (fbModal) {
+          fbModal.style.color = "#f87171";
+          fbModal.textContent = `Erreur : ${err.message}`;
+        }
+        afficherStatutSync(`Erreur lors de la restauration : ${err.message}`, true);
+      }
+    });
   }
 
   async function importerArchiveJsonOuCsv(fichier) {
@@ -336,7 +434,7 @@
 
   function initialiserSyncWeb() {
     document.getElementById("btn-refresh")?.addEventListener("click", actualiserDonneesEnLigne);
-    document.getElementById("btn-restaurer-app")?.addEventListener("click", restaurerApplicationEnLigne);
+    document.getElementById("btn-restaurer-app")?.addEventListener("click", ouvrirModaleRestauration);
 
     const btnImport = document.getElementById("btn-import-db");
     const inpImport = document.getElementById("input-import-db");
@@ -353,7 +451,7 @@
   window.SyncWeb = {
     actualiser: actualiserDonneesEnLigne,
     importerDb: importerAncienneBaseDb,
-    restaurer: restaurerApplicationEnLigne,
+    restaurer: ouvrirModaleRestauration,
   };
 
   window.addEventListener("DOMContentLoaded", initialiserSyncWeb);
