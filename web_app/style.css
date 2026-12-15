@@ -1,4 +1,4 @@
-* {
+{
   box-sizing: border-box;
   margin: 0;
   padding: 0;
@@ -13,6 +13,17 @@ body {
 
 .hidden {
   display: none !important;
+}
+
+#app-container.app-locked,
+#app-container.app-locked .tab-panel,
+#app-container.app-locked .tabs-bar,
+#app-container.app-locked .topbar,
+#app-container.app-locked .marquee-bar,
+#app-container.app-locked .card {
+  display: none !important;
+  visibility: hidden !important;
+  pointer-events: none !important;
 }
 
 /* Splash Screen */
