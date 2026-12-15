@@ -1,12 +1,18 @@
+import hashlib
+import json
 import os
 import sqlite3
 import sys
 import tkinter as tk
+import urllib.parse
+import urllib.request
+from datetime import datetime, timezone
 from tkinter import filedialog
 from kivy.uix.popup import Popup
 from kivy.uix.boxlayout import BoxLayout
 from kivy.uix.button import Button
 from kivy.uix.label import Label
+from kivy.uix.textinput import TextInput
 from kivy.metrics import dp, sp
 
 BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -14,6 +20,101 @@ if BASE_DIR not in sys.path:
     sys.path.insert(0, BASE_DIR)
 
 DB_NOUVELLE = os.path.join("database", "cahier_de_cotes.db")
+SUPABASE_URL_SYNC = "https://tnbgpxbxmbxnbicjxebp.supabase.co"
+
+
+def _charger_publishable_key_sync() -> str:
+    env_path = os.path.join(BASE_DIR, ".env")
+    if os.path.exists(env_path):
+        try:
+            with open(env_path, "r", encoding="utf-8") as f:
+                for ligne in f:
+                    ligne = ligne.strip()
+                    if not ligne or ligne.startswith("#") or "=" not in ligne:
+                        continue
+                    cle, val = ligne.split("=", 1)
+                    cle = cle.strip()
+                    val = val.strip().strip('"').strip("'")
+                    if cle and cle not in os.environ:
+                        os.environ[cle] = val
+        except Exception:
+            pass
+    return (
+        os.environ.get("SUPABASE_PUBLISHABLE_KEY", "").strip()
+        or os.environ.get("SUPABASE_ANON_KEY", "").strip()
+        or os.environ.get("SUPABASE_KEY", "").strip()
+    )
+
+
+def _hash_code_6_sync(code_6: str) -> str:
+    return hashlib.sha256((code_6 or "").strip().upper().encode("utf-8")).hexdigest()
+
+
+def _verifier_acces_utilisateur_supabase(identifiant: str, code_6: str):
+    """Vérifie l'identifiant, le code à 6 caractères (SHA-256) et l'état de l'abonnement dans Supabase."""
+    ident_clean = (identifiant or "").strip().lower()
+    code_clean = (code_6 or "").strip().upper()
+
+    if not ident_clean:
+        return False, "Veuillez saisir votre identifiant."
+    if len(code_clean) != 6:
+        return False, "Veuillez saisir votre code d'accès à 6 caractères."
+
+    cle_api = _charger_publishable_key_sync()
+    if not cle_api:
+        return (
+            False,
+            "Clé Supabase introuvable dans l'environnement (.env : SUPABASE_PUBLISHABLE_KEY).",
+        )
+
+    ident_encoded = urllib.parse.quote(ident_clean, safe="")
+    url = (
+        f"{SUPABASE_URL_SYNC.rstrip('/')}/rest/v1/abonnements_utilisateurs"
+        f"?identifiant=eq.{ident_encoded}&select=identifiant,code_6_hash,statut,est_illimite,date_expiration&limit=1"
+    )
+
+    req = urllib.request.Request(
+        url,
+        method="GET",
+        headers={
+            "apikey": cle_api,
+            "Authorization": f"Bearer {cle_api}",
+            "Content-Type": "application/json",
+        },
+    )
+
+    try:
+        with urllib.request.urlopen(req, timeout=15) as resp:
+            lignes = json.loads(resp.read().decode("utf-8") or "[]")
+    except Exception as exc:
+        return False, f"Erreur de vérification Supabase : {exc}"
+
+    if not lignes:
+        return False, "Identifiant introuvable dans abonnements_utilisateurs."
+
+    compte = lignes[0]
+    statut = str(compte.get("statut") or "").strip().upper()
+    if statut and statut != "ACTIF":
+        return False, f"Votre abonnement n'est pas actif (statut actuel : {statut})."
+
+    hash_attendu = str(compte.get("code_6_hash") or "").strip().lower()
+    hash_saisi = _hash_code_6_sync(code_clean).lower()
+    if not hash_attendu or hash_saisi != hash_attendu:
+        return False, "Code à 6 caractères incorrect."
+
+    est_illimite = bool(compte.get("est_illimite"))
+    date_exp_str = compte.get("date_expiration")
+    if not est_illimite and date_exp_str:
+        try:
+            dt_exp = datetime.fromisoformat(str(date_exp_str).replace("Z", "+00:00"))
+            if dt_exp.tzinfo is None:
+                dt_exp = dt_exp.replace(tzinfo=timezone.utc)
+            if datetime.now(timezone.utc) > dt_exp:
+                return False, "Votre abonnement en ligne a expiré."
+        except Exception:
+            pass
+
+    return True, ident_clean
 
 
 class SyncManager:
@@ -67,7 +168,7 @@ class SyncManager:
 
         def _choisir_cloud(_instance):
             popup.dismiss()
-            SyncManager.synchroniser_cloud(callback_rafraichir)
+            SyncManager.ouvrir_connexion_synchronisation_cloud(callback_rafraichir)
 
         btn_local.bind(on_release=_choisir_local)
         btn_cloud.bind(on_release=_choisir_cloud)
@@ -79,7 +180,95 @@ class SyncManager:
         popup.open()
 
     @staticmethod
-    def synchroniser_cloud(callback_rafraichir=None):
+    def ouvrir_connexion_synchronisation_cloud(callback_rafraichir=None):
+        """Demande l'identifiant et le code à 6 caractères avant de synchroniser avec l'espace en ligne."""
+        contenu = BoxLayout(orientation="vertical", spacing=dp(10), padding=dp(14))
+
+        contenu.add_widget(
+            Label(
+                text="Connexion à votre espace en ligne (Render / Supabase)",
+                font_size=sp(13),
+                bold=True,
+                size_hint_y=None,
+                height=dp(28),
+                halign="center",
+            )
+        )
+
+        input_identifiant = TextInput(
+            hint_text="Identifiant (ex: jean.mukendi)",
+            multiline=False,
+            write_tab=False,
+            size_hint_y=None,
+            height=dp(38),
+            font_size=sp(13),
+        )
+
+        input_code = TextInput(
+            hint_text="Code d'accès à 6 caractères",
+            multiline=False,
+            write_tab=False,
+            password=True,
+            size_hint_y=None,
+            height=dp(38),
+            font_size=sp(13),
+        )
+
+        lbl_erreur = Label(
+            text="",
+            font_size=sp(11),
+            color=(1, 0.35, 0.35, 1),
+            size_hint_y=None,
+            height=dp(34),
+            halign="center",
+            valign="middle",
+        )
+        lbl_erreur.bind(size=lbl_erreur.setter("text_size"))
+
+        btn_box = BoxLayout(orientation="horizontal", spacing=dp(8), size_hint_y=None, height=dp(40))
+        btn_valider = Button(
+            text="Valider et Synchroniser",
+            background_normal="",
+            background_color=(0.15, 0.65, 0.3, 1),
+            bold=True,
+        )
+        btn_fermer = Button(text="Annuler")
+
+        popup = Popup(
+            title="Authentification Synchronisation",
+            content=contenu,
+            size_hint=(None, None),
+            size=(dp(410), dp(270)),
+            auto_dismiss=False,
+        )
+
+        def _valider(_instance):
+            ok, message_ou_ident = _verifier_acces_utilisateur_supabase(
+                input_identifiant.text, input_code.text
+            )
+            if not ok:
+                lbl_erreur.text = message_ou_ident
+                return
+            popup.dismiss()
+            SyncManager.synchroniser_cloud(
+                callback_rafraichir=callback_rafraichir,
+                identifiant_connecte=message_ou_ident,
+            )
+
+        btn_valider.bind(on_release=_valider)
+        btn_fermer.bind(on_release=popup.dismiss)
+
+        btn_box.add_widget(btn_valider)
+        btn_box.add_widget(btn_fermer)
+
+        contenu.add_widget(input_identifiant)
+        contenu.add_widget(input_code)
+        contenu.add_widget(lbl_erreur)
+        contenu.add_widget(btn_box)
+        popup.open()
+
+    @staticmethod
+    def synchroniser_cloud(callback_rafraichir=None, identifiant_connecte=None):
         """Exécute la synchronisation bidirectionnelle avec Supabase puis rafraîchit l'écran."""
         try:
             from utils.cloud_bridge import synchroniser_tout
@@ -89,9 +278,12 @@ class SyncManager:
             if callback_rafraichir:
                 callback_rafraichir()
 
+            ligne_compte = (
+                f"Compte vérifié : {identifiant_connecte}\n\n" if identifiant_connecte else ""
+            )
             SyncManager.afficher_popup(
                 "Succès",
-                "Synchronisation cloud (Supabase) terminée avec succès !\n\n"
+                f"{ligne_compte}Synchronisation cloud (Supabase) terminée avec succès !\n\n"
                 "• Élèves synchronisés\n"
                 "• Cotes et cours synchronisés",
             )
