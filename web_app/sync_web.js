@@ -33,9 +33,11 @@
   }
 
   async function actualiserDonneesEnLigne() {
-    afficherStatutSync("Actualisation des données depuis Supabase en cours...");
+    afficherStatutSync("Actualisation et synchronisation depuis Supabase en cours...");
     try {
-      if (typeof chargerEleves === "function") {
+      if (typeof chargerDonnees === "function") {
+        await chargerDonnees();
+      } else if (typeof chargerEleves === "function") {
         await chargerEleves();
       }
       if (window.EcoleModule && typeof window.EcoleModule.initialiser === "function") {
@@ -47,7 +49,7 @@
       if (window.CartesPdfModule && typeof window.CartesPdfModule.rafraichir === "function") {
         window.CartesPdfModule.rafraichir();
       }
-      afficherStatutSync("Données actualisées avec succès depuis Supabase.");
+      afficherStatutSync("Données actualisées et synchronisées avec succès depuis Supabase.");
     } catch (err) {
       afficherStatutSync(`Erreur lors de l'actualisation : ${err.message}`, true);
     }

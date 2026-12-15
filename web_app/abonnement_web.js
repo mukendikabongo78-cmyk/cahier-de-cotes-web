@@ -61,6 +61,7 @@
   function effacerSession() {
     try {
       localStorage.removeItem(SESSION_KEY);
+      sessionStorage.removeItem(SESSION_KEY);
     } catch (_) {}
   }
 
@@ -77,11 +78,47 @@
     const gateEl = document.getElementById("abonnement-gate");
     if (autorise) {
       if (gateEl) gateEl.classList.add("hidden");
-      if (appEl) appEl.classList.remove("hidden");
+      if (appEl) {
+        appEl.classList.remove("hidden");
+        appEl.classList.remove("app-locked");
+        appEl.removeAttribute("aria-hidden");
+        appEl.inert = false;
+      }
+      assurerBoutonDeconnexion();
     } else {
-      if (appEl) appEl.classList.add("hidden");
+      if (appEl) {
+        appEl.classList.add("hidden");
+        appEl.classList.add("app-locked");
+        appEl.setAttribute("aria-hidden", "true");
+        appEl.inert = true;
+      }
       if (gateEl) gateEl.classList.remove("hidden");
     }
+  }
+
+  function assurerBoutonDeconnexion() {
+    const topbarActions = document.querySelector("#app-container .topbar > div:last-child");
+    if (!topbarActions || document.getElementById("btn-deconnexion-web")) return;
+
+    const btnDeco = document.createElement("button");
+    btnDeco.type = "button";
+    btnDeco.id = "btn-deconnexion-web";
+    btnDeco.className = "btn";
+    btnDeco.style.backgroundColor = "#d97706";
+    btnDeco.style.color = "#ffffff";
+    btnDeco.textContent = "Redémarrer / Déconnexion";
+    btnDeco.addEventListener("click", async () => {
+      const ok = window.confirm(
+        "Voulez-vous fermer la session actuelle et revenir à l'écran d'identifiant / abonnement ? (Les données déjà enregistrées en ligne restent sauvegardées.)"
+      );
+      if (!ok) return;
+      effacerSession();
+      if (typeof reinitialiserFormulaireEleve === "function") {
+        reinitialiserFormulaireEleve();
+      }
+      await verifierAccesActuel();
+    });
+    topbarActions.appendChild(btnDeco);
   }
 
   async function chargerTarifsActifs() {
@@ -262,6 +299,9 @@
       });
 
       afficherApplication(true);
+      if (typeof chargerDonnees === "function") {
+        await chargerDonnees();
+      }
     } catch (err) {
       if (fb) {
         fb.textContent = `Erreur réseau : ${err.message}`;

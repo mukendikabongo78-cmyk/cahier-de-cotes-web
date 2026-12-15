@@ -69,7 +69,16 @@ async function lancerSplashScreen() {
   }
 
   splashEl.classList.add("hidden");
-  appEl.classList.remove("hidden");
+  if (window.AbonnementWeb && typeof window.AbonnementWeb.verifierAcces === "function") {
+    const autorise = await window.AbonnementWeb.verifierAcces();
+    if (!autorise) {
+      if (appEl) {
+        appEl.classList.add("hidden");
+        appEl.classList.add("app-locked");
+      }
+      return;
+    }
+  }
 }
 
 function activerOnglet(nomOnglet) {
@@ -103,6 +112,24 @@ function dedupliquerEleves(eleves) {
     vus.add(cle);
     return true;
   });
+}
+
+async function chargerEleves() {
+  if (!SUPABASE_KEY) return [];
+  const resEleves = await fetch(`${SUPABASE_URL}/rest/v1/eleves?select=*&order=id.asc`, {
+    headers: headersSupabase(),
+  });
+  if (!resEleves.ok) {
+    throw new Error(await resEleves.text());
+  }
+  const brutsEleves = await resEleves.json();
+  tousLesEleves = dedupliquerEleves(brutsEleves);
+  remplirFiltreClasses("filtre-classe", tousLesEleves);
+  remplirFiltreClasses("journal-classe", tousLesEleves);
+  mettreAJourBoutonClasse();
+  afficherEleves();
+  afficherApercuJournal();
+  return tousLesEleves;
 }
 
 async function chargerDonnees() {
@@ -503,8 +530,6 @@ if (btnSupprClasseEl) {
   btnSupprClasseEl.addEventListener("click", supprimerClasseSelectionnee);
 }
 
-document.getElementById("btn-refresh").addEventListener("click", chargerDonnees);
-
 ["journal-cours", "journal-max-periode", "journal-periode", "journal-classe"].forEach((id) => {
   const el = document.getElementById(id);
   if (el) {
@@ -515,5 +540,7 @@ document.getElementById("btn-refresh").addEventListener("click", chargerDonnees)
 
 window.addEventListener("DOMContentLoaded", async () => {
   await lancerSplashScreen();
-  await chargerDonnees();
+  if (typeof chargerDonnees === "function") {
+    await chargerDonnees();
+  }
 });
