@@ -1,0 +1,26 @@
+{
+  "name": "Cahier de Cotes — Grand François",
+  "short_name": "Cahier de Cotes",
+  "description": "Application web et mobile Cahier de Cotes développée par Grand François",
+  "start_url": "./index.html",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "portrait-primary",
+  "background_color": "#0f172a",
+  "theme_color": "#0f172a",
+  "lang": "fr",
+  "icons": [
+    {
+      "src": "assets/photo_prof.jpg",
+      "sizes": "192x192",
+      "type": "image/jpeg",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "assets/photo_prof.jpg",
+      "sizes": "512x512",
+      "type": "image/jpeg",
+      "purpose": "any maskable"
+    }
+  ]
+}
