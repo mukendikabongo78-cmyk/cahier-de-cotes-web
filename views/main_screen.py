@@ -13,6 +13,7 @@ from models.eleve import Eleve
 from database.db_manager import DatabaseManager, get_db_path
 from views.identity_popup import IdentityPopup
 from views.school_config_popup import SchoolConfigPopup
+from views.year_restore_popup import YearRestorePopup
 from utils.id_card_pdf import IDCardPDFGenerator
 
 # Importation exacte de SyncManager depuis utils/sync_manager.py
@@ -121,12 +122,24 @@ class MainScreen(Screen):
         )
         btn_aller_cotes.bind(on_press=self.ouvrir_cahier_de_cotes)
 
+        btn_nouvelle_annee = Button(
+            text="🔁 Nouvelle Année",
+            size_hint_x=None,
+            width=dp(135),
+            background_normal="",
+            background_color=(0.8, 0.35, 0.1, 1),
+            font_size=sp(12),
+            bold=True,
+        )
+        btn_nouvelle_annee.bind(on_press=self.ouvrir_nouvelle_annee_restauration)
+
         self.header_layout.add_widget(title)
         self.header_layout.add_widget(btn_sync)
         self.header_layout.add_widget(btn_config_ecole)
         self.header_layout.add_widget(btn_cartes)
         self.header_layout.add_widget(btn_aller_journal)
         self.header_layout.add_widget(btn_aller_cotes)
+        self.header_layout.add_widget(btn_nouvelle_annee)
         main_layout.add_widget(self.header_layout)
 
         # ---------------------------------------------------------
@@ -256,6 +269,14 @@ class MainScreen(Screen):
 
         self.bind(size=self._ajuster_layout_responsive)
         self.rafraichir_affichage()
+
+    def ouvrir_nouvelle_annee_restauration(self, instance):
+        """Ouvre la fenêtre d'archivage annuel, remise à zéro et réimportation."""
+        popup_annee = YearRestorePopup(
+            db_path=DB_NAME,
+            callback_rafraichir=self.rafraichir_affichage,
+        )
+        popup_annee.open()
 
     def _corriger_nomenclature_classes(self):
         """Met à jour les anciennes entrées '1ème' en '1ère' directement dans SQLite."""

@@ -32,6 +32,137 @@
     }
   }
 
+  function telechargerSauvegardeJson(eleves, cotes) {
+    try {
+      const annee = new Date().getFullYear();
+      const blob = new Blob(
+        [
+          JSON.stringify(
+            {
+              annee,
+              date_restauration: new Date().toISOString(),
+              eleves: Array.isArray(eleves) ? eleves : [],
+              cotes: Array.isArray(cotes) ? cotes : [],
+            },
+            null,
+            2
+          ),
+        ],
+        { type: "application/json" }
+      );
+      const urlObj = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = urlObj;
+      a.download = `archive_cahier_cotes_${annee}.json`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(urlObj), 1000);
+    } catch (_) {}
+  }
+
+  async function restaurerApplicationEnLigne() {
+    const annee = new Date().getFullYear();
+    const confirme = window.confirm(
+      `ATTENTION : Cette action va remettre votre application à zéro pour l'année ${annee} et supprimer les données de travail (élèves, cotes, etc.) dans Supabase.\n\nVoulez-vous vraiment continuer ?`
+    );
+    if (!confirme) return;
+
+    const { url, key } = configSupabase();
+    if (!key) {
+      afficherStatutSync("Clé Supabase manquante pour restaurer l'application.", true);
+      return;
+    }
+
+    afficherStatutSync("Sauvegarde de secours et remise à zéro en cours...");
+
+    try {
+      const [resEl, resCo] = await Promise.all([
+        fetch(`${url}/rest/v1/eleves?select=*`, { headers: headersApi(key, false) }),
+        fetch(`${url}/rest/v1/cotes?select=*`, { headers: headersApi(key, false) }),
+      ]);
+      const elevesAvant = resEl.ok ? await resEl.json() : [];
+      const cotesAvant = resCo.ok ? await resCo.json() : [];
+      telechargerSauvegardeJson(elevesAvant, cotesAvant);
+
+      await fetch(`${url}/rest/v1/cotes?id=gt.0`, {
+        method: "DELETE",
+        headers: headersApi(key, false),
+      });
+      await fetch(`${url}/rest/v1/eleves?id=gt.0`, {
+        method: "DELETE",
+        headers: headersApi(key, false),
+      });
+
+      if (typeof reinitialiserFormulaireEleve === "function") {
+        reinitialiserFormulaireEleve();
+      }
+      await actualiserDonneesEnLigne();
+      afficherStatutSync(
+        `Application restaurée à zéro (${annee}). Une sauvegarde archive_cahier_cotes_${annee}.json a été générée.`
+      );
+    } catch (err) {
+      afficherStatutSync(`Erreur lors de la restauration : ${err.message}`, true);
+    }
+  }
+
+  async function importerArchiveJsonOuCsv(fichier) {
+    const { url, key } = configSupabase();
+    if (!key) {
+      afficherStatutSync("Clé Supabase manquante pour importer l'archive.", true);
+      return;
+    }
+
+    const texte = await fichier.text();
+    let elevesImporter = [];
+
+    if (fichier.name.toLowerCase().endsWith(".json")) {
+      const parsed = JSON.parse(texte);
+      elevesImporter = Array.isArray(parsed.eleves) ? parsed.eleves : [];
+    } else {
+      const lignes = texte.split(/\r?\n/).filter((l) => l.trim());
+      if (lignes.length > 1) {
+        for (let i = 1; i < lignes.length; i++) {
+          const cols = lignes[i].split(";").map((c) => c.trim().replace(/^"|"$/g, ""));
+          const classe = (cols[0] || "").replace(/1ème/g, "1ère");
+          const nom = cols[1] || "";
+          const postnom = cols[2] || "";
+          const prenom = cols[3] || "";
+          if (classe && (nom || postnom || prenom)) {
+            elevesImporter.push({ nom, postnom, prenom, classe });
+          }
+        }
+      }
+    }
+
+    let nbEleves = 0;
+    for (const e of elevesImporter) {
+      const nom = String(e.nom || "").trim();
+      const postnom = String(e.postnom || "").trim();
+      const prenom = String(e.prenom || "").trim();
+      const classe = String(e.classe || "").trim().replace(/1ème/g, "1ère");
+      if (!classe && !nom && !prenom) continue;
+
+      const uuidGen =
+        e.uuid ||
+        (typeof genererUuidV5 === "function"
+          ? await genererUuidV5(nom, prenom, classe)
+          : typeof crypto !== "undefined" && crypto.randomUUID
+            ? crypto.randomUUID()
+            : `imp-${Date.now()}-${nbEleves}`);
+
+      await fetch(`${url}/rest/v1/eleves?on_conflict=uuid`, {
+        method: "POST",
+        headers: headersApi(key, true),
+        body: JSON.stringify([{ uuid: uuidGen, nom, postnom, prenom, classe }]),
+      });
+      nbEleves++;
+    }
+
+    await actualiserDonneesEnLigne();
+    afficherStatutSync(`Importation terminée : ${nbEleves} élève(s) synchronisé(s).`);
+  }
+
   async function actualiserDonneesEnLigne() {
     afficherStatutSync("Actualisation et synchronisation depuis Supabase en cours...");
     try {
@@ -57,6 +188,15 @@
 
   async function importerAncienneBaseDb(fichier) {
     if (!fichier) return;
+    if (fichier.name.toLowerCase().endsWith(".json") || fichier.name.toLowerCase().endsWith(".csv")) {
+      try {
+        await importerArchiveJsonOuCsv(fichier);
+      } catch (err) {
+        afficherStatutSync(`Erreur lors de l'importation de l'archive : ${err.message}`, true);
+      }
+      return;
+    }
+
     if (typeof initSqlJs !== "function") {
       afficherStatutSync("Bibliothèque sql.js non chargée pour lire le fichier .db.", true);
       return;
@@ -196,6 +336,7 @@
 
   function initialiserSyncWeb() {
     document.getElementById("btn-refresh")?.addEventListener("click", actualiserDonneesEnLigne);
+    document.getElementById("btn-restaurer-app")?.addEventListener("click", restaurerApplicationEnLigne);
 
     const btnImport = document.getElementById("btn-import-db");
     const inpImport = document.getElementById("input-import-db");
@@ -212,6 +353,7 @@
   window.SyncWeb = {
     actualiser: actualiserDonneesEnLigne,
     importerDb: importerAncienneBaseDb,
+    restaurer: restaurerApplicationEnLigne,
   };
 
   window.addEventListener("DOMContentLoaded", initialiserSyncWeb);
