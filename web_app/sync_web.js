@@ -24,6 +24,45 @@
     return h;
   }
 
+  function normaliserClasse(classe) {
+    return String(classe || "")
+      .trim()
+      .replace(/1ème/gi, "1ère")
+      .replace(/\s+/g, " ")
+      .toUpperCase();
+  }
+
+  function normaliserCours(cours) {
+    return String(cours || "").trim().replace(/\s+/g, " ").toUpperCase();
+  }
+
+  function cleEleve(nom, prenom, classe, postnom = "") {
+    return [
+      String(nom || "").trim().toUpperCase(),
+      String(postnom || "").trim().toUpperCase(),
+      String(prenom || "").trim().toUpperCase(),
+      normaliserClasse(classe),
+    ].join("|");
+  }
+
+  async function envoyerParLots(url, key, endpoint, lignes, batchSize = 250) {
+    let total = 0;
+    for (let i = 0; i < lignes.length; i += batchSize) {
+      const lot = lignes.slice(i, i + batchSize);
+      const res = await fetch(`${url}${endpoint}`, {
+        method: "POST",
+        headers: headersApi(key, true),
+        body: JSON.stringify(lot),
+      });
+      if (!res.ok) {
+        const txt = await res.text();
+        throw new Error(`Supabase ${endpoint} (${res.status}) : ${txt}`);
+      }
+      total += lot.length;
+    }
+    return total;
+  }
+
   function afficherStatutSync(msg, estErreur = false) {
     const el = document.getElementById("feedback-msg") || document.getElementById("a6-feedback");
     if (el) {
@@ -51,7 +90,6 @@
     const listeEleves = Array.isArray(eleves) ? eleves : [];
     const listeCotes = Array.isArray(cotes) ? cotes : [];
 
-    // 1. Archive JSON complète pour réimportation
     declencherTelechargement(
       JSON.stringify(
         {
@@ -67,7 +105,6 @@
       "application/json;charset=utf-8"
     );
 
-    // 2. Fichier CSV par classe (ouvrable dans Excel / réimportable)
     const lignesCsv = ["\uFEFFClasse;Nom;Post-nom;Prenom"];
     const tries = [...listeEleves].sort((a, b) =>
       String(a.classe || "").localeCompare(String(b.classe || ""))
@@ -131,10 +168,10 @@
       </p>
       <div id="modal-restaurer-feedback" style="font-size:0.85rem; color:#4ade80; min-height:18px;"></div>
       <button type="button" id="btn-opt-archiver-vider" class="btn" style="background:#c2410c; color:#fff; width:100%; padding:10px 14px; font-weight:bold;">
-        1. Archiver (créer fichier) &amp; Vider (Nouvelle année)
+1. Archiver (créer fichier) &amp; Vider (Nouvelle année)
       </button>
       <button type="button" id="btn-opt-importer-archive" class="btn btn-primary" style="width:100%; padding:10px 14px; font-weight:bold;">
-        2. Importer une archive (.json / .csv / .db)
+2. Importer une archive (.json / .csv / .db)
       </button>
       <button type="button" id="btn-opt-fermer-modale" class="btn" style="background:#334155; color:#fff; width:100%; padding:9px 14px;">
         Fermer
@@ -222,7 +259,7 @@
       if (lignes.length > 1) {
         for (let i = 1; i < lignes.length; i++) {
           const cols = lignes[i].split(";").map((c) => c.trim().replace(/^"|"$/g, ""));
-          const classe = (cols[0] || "").replace(/1ème/g, "1ère");
+          const classe = (cols[0] || "").replace(/1ème/gi, "1ère");
           const nom = cols[1] || "";
           const postnom = cols[2] || "";
           const prenom = cols[3] || "";
@@ -233,12 +270,13 @@
       }
     }
 
-    let nbEleves = 0;
-    for (const e of elevesImporter) {
+    const payload = [];
+    for (let idx = 0; idx < elevesImporter.length; idx++) {
+      const e = elevesImporter[idx];
       const nom = String(e.nom || "").trim();
       const postnom = String(e.postnom || "").trim();
       const prenom = String(e.prenom || "").trim();
-      const classe = String(e.classe || "").trim().replace(/1ème/g, "1ère");
+      const classe = String(e.classe || "").trim().replace(/1ème/gi, "1ère");
       if (!classe && !nom && !prenom) continue;
 
       const uuidGen =
@@ -247,15 +285,14 @@
           ? await genererUuidV5(nom, prenom, classe)
           : typeof crypto !== "undefined" && crypto.randomUUID
             ? crypto.randomUUID()
-            : `imp-${Date.now()}-${nbEleves}`);
+            : `imp-${Date.now()}-${idx}`);
 
-      await fetch(`${url}/rest/v1/eleves?on_conflict=uuid`, {
-        method: "POST",
-        headers: headersApi(key, true),
-        body: JSON.stringify([{ uuid: uuidGen, nom, postnom, prenom, classe }]),
-      });
-      nbEleves++;
+      payload.push({ uuid: uuidGen, nom, postnom, prenom, classe });
     }
+
+    const nbEleves = payload.length
+      ? await envoyerParLots(url, key, "/rest/v1/eleves?on_conflict=uuid", payload, 200)
+      : 0;
 
     await actualiserDonneesEnLigne();
     afficherStatutSync(`Importation terminée : ${nbEleves} élève(s) synchronisé(s).`);
@@ -275,6 +312,9 @@
       if (window.CoteA6 && typeof window.CoteA6.rafraichir === "function") {
         await window.CoteA6.rafraichir();
       }
+      if (window.JournalA2 && typeof window.JournalA2.rafraichir === "function") {
+        await window.JournalA2.rafraichir();
+      }
       if (window.CartesPdfModule && typeof window.CartesPdfModule.rafraichir === "function") {
         window.CartesPdfModule.rafraichir();
       }
@@ -286,29 +326,28 @@
 
   async function importerAncienneBaseDb(fichier) {
     if (!fichier) return;
-    if (fichier.name.toLowerCase().endsWith(".json") || fichier.name.toLowerCase().endsWith(".csv")) {
-      try {
-        await importerArchiveJsonOuCsv(fichier);
-      } catch (err) {
-        afficherStatutSync(`Erreur lors de l'importation de l'archive : ${err.message}`, true);
-      }
-      return;
-    }
-
-    if (typeof initSqlJs !== "function") {
-      afficherStatutSync("Bibliothèque sql.js non chargée pour lire le fichier .db.", true);
-      return;
-    }
-
-    const { url, key } = configSupabase();
-    if (!key) {
-      afficherStatutSync("Clé Supabase manquante pour envoyer les données importées.", true);
-      return;
-    }
-
-    afficherStatutSync(`Lecture de '${fichier.name}' et fusion vers Supabase...`);
+    if (window.__importDbEnCours) return;
+    window.__importDbEnCours = true;
 
     try {
+      if (fichier.name.toLowerCase().endsWith(".json") || fichier.name.toLowerCase().endsWith(".csv")) {
+        await importerArchiveJsonOuCsv(fichier);
+        return;
+      }
+
+      if (typeof initSqlJs !== "function") {
+        afficherStatutSync("Bibliothèque sql.js non chargée pour lire le fichier .db.", true);
+        return;
+      }
+
+      const { url, key } = configSupabase();
+      if (!key) {
+        afficherStatutSync("Clé Supabase manquante pour envoyer les données importées.", true);
+        return;
+      }
+
+      afficherStatutSync(`Lecture de '${fichier.name}' et fusion vers Supabase...`);
+
       const SQL = await initSqlJs({
         locateFile: (file) => `https://cdnjs.cloudflare.com/ajax/libs/sql.js/1.10.3/${file}`,
       });
@@ -317,118 +356,111 @@
 
       let nbEleves = 0;
       let nbCotes = 0;
+      let nbEvals = 0;
 
-      // 1. Récupérer les élèves existants dans Supabase pour éviter les doublons
-      const resExist = await fetch(`${url}/rest/v1/eleves?select=id,uuid,nom,postnom,prenom,classe`, {
-        headers: headersApi(key, false),
-      });
-      const existants = resExist.ok ? await resExist.json() : [];
-      const indexCle = new Map();
-      existants.forEach((e) => {
-        const cle = `${(e.nom || "").trim().toUpperCase()}|${(e.prenom || "")
-          .trim()
-          .toUpperCase()}|${(e.classe || "").trim().toUpperCase()}`;
-        indexCle.set(cle, e);
-      });
+      try {
+        // 1. Récupérer les élèves existants dans Supabase
+        const resExist = await fetch(`${url}/rest/v1/eleves?select=id,uuid,nom,postnom,prenom,classe`, {
+          headers: headersApi(key, false),
+        });
+        const existants = resExist.ok ? await resExist.json() : [];
+        const mapUuidParEleve = new Map();
+        existants.forEach((e) => {
+          if (e.uuid) {
+            mapUuidParEleve.set(cleEleve(e.nom, e.prenom, e.classe, e.postnom), e.uuid);
+            mapUuidParEleve.set(cleEleve(e.nom, e.prenom, e.classe, ""), e.uuid);
+          }
+        });
 
-      const resSqlEleves = db.exec("SELECT nom, postnom, prenom, classe FROM eleves");
-      if (resSqlEleves.length > 0 && resSqlEleves[0].values.length > 0) {
-        const nouveauxEleves = [];
-        for (const row of resSqlEleves[0].values) {
-          const nom = String(row[0] || "").trim();
-          const postnom = String(row[1] || "").trim();
-          const prenom = String(row[2] || "").trim();
-          const classe = String(row[3] || "").trim().replace(/1ème/g, "1ère");
-          if (!nom && !prenom && !classe) continue;
+        const resSqlEleves = db.exec("SELECT nom, postnom, prenom, classe FROM eleves");
+        const elevesPayload = [];
+        if (resSqlEleves.length > 0 && resSqlEleves[0].values.length > 0) {
+          for (let i = 0; i < resSqlEleves[0].values.length; i++) {
+            const row = resSqlEleves[0].values[i];
+            const nom = String(row[0] || "").trim();
+            const postnom = String(row[1] || "").trim();
+            const prenom = String(row[2] || "").trim();
+            const classe = String(row[3] || "").trim().replace(/1ème/gi, "1ère");
+            if (!nom && !prenom && !classe) continue;
 
-          const cle = `${nom.toUpperCase()}|${prenom.toUpperCase()}|${classe.toUpperCase()}`;
-          if (!indexCle.has(cle)) {
+            const kFull = cleEleve(nom, prenom, classe, postnom);
+            const kBase = cleEleve(nom, prenom, classe, "");
             const uuidGen =
-              typeof crypto !== "undefined" && crypto.randomUUID
-                ? crypto.randomUUID()
-                : `db-${Date.now()}-${nbEleves}`;
-            const item = { uuid: uuidGen, nom, postnom, prenom, classe };
-            nouveauxEleves.push(item);
-            indexCle.set(cle, item);
-            nbEleves++;
+              mapUuidParEleve.get(kFull) ||
+              mapUuidParEleve.get(kBase) ||
+              (typeof genererUuidV5 === "function"
+                ? await genererUuidV5(nom, prenom, classe)
+                : typeof crypto !== "undefined" && crypto.randomUUID
+                  ? crypto.randomUUID()
+                  : `db-${Date.now()}-${i}`);
+
+            elevesPayload.push({ uuid: uuidGen, nom, postnom, prenom, classe });
+            mapUuidParEleve.set(kFull, uuidGen);
+            if (!mapUuidParEleve.has(kBase)) mapUuidParEleve.set(kBase, uuidGen);
           }
         }
 
-        if (nouveauxEleves.length > 0) {
-          await fetch(`${url}/rest/v1/eleves`, {
-            method: "POST",
-            headers: headersApi(key, true),
-            body: JSON.stringify(nouveauxEleves),
-          });
+        if (elevesPayload.length > 0) {
+          nbEleves = await envoyerParLots(url, key, "/rest/v1/eleves?on_conflict=uuid", elevesPayload, 200);
         }
-      }
 
-      // Recharger la liste des élèves après import
-      if (typeof chargerEleves === "function") {
-        await chargerEleves();
-      }
-      const resMaj = await fetch(`${url}/rest/v1/eleves?select=id,uuid,nom,prenom,classe`, {
-        headers: headersApi(key, false),
-      });
-      const elevesMaj = resMaj.ok ? await resMaj.json() : [];
-      const mapUuidParEleve = new Map();
-      elevesMaj.forEach((e) => {
-        const cle = `${(e.nom || "").trim().toUpperCase()}|${(e.prenom || "")
-          .trim()
-          .toUpperCase()}|${(e.classe || "").trim().toUpperCase()}`;
-        if (e.uuid) mapUuidParEleve.set(cle, e.uuid);
-      });
+        if (typeof chargerEleves === "function") {
+          await chargerEleves();
+        }
 
-      // 2. Fusionner les cotes si la table existe dans l'ancien .db
-      try {
-        const resSqlCotes = db.exec(`
-          SELECT el.nom, el.prenom, el.classe, c.cours, c.p1, c.p2, c.exam_s1, c.p3, c.p4, c.exam_s2
-          FROM cotes c
-          JOIN eleves el ON c.eleve_id = el.id
-        `);
-        if (resSqlCotes.length > 0 && resSqlCotes[0].values.length > 0) {
-          const payloadCotes = [];
-          for (const r of resSqlCotes[0].values) {
-            const cle = `${String(r[0] || "").trim().toUpperCase()}|${String(r[1] || "")
-              .trim()
-              .toUpperCase()}|${String(r[2] || "").trim().replace(/1ème/g, "1ère").toUpperCase()}`;
-            const eleveUuid = mapUuidParEleve.get(cle);
-            const cours = String(r[3] || "").trim();
-            if (eleveUuid && cours) {
-              payloadCotes.push({
-                uuid: `${eleveUuid}_${cours}`,
-                eleve_uuid: eleveUuid,
-                cours,
-                p1: Number(r[4] || 0),
-                p2: Number(r[5] || 0),
-                exam_s1: Number(r[6] || 0),
-                p3: Number(r[7] || 0),
-                p4: Number(r[8] || 0),
-                exam_s2: Number(r[9] || 0),
-                updated_at: new Date().toISOString(),
-              });
-              nbCotes++;
+        // 2. Fusionner les cotes (A6)
+        try {
+          const resSqlCotes = db.exec(`
+            SELECT el.nom, el.postnom, el.prenom, el.classe, c.cours, c.p1, c.p2, c.exam_s1, c.p3, c.p4, c.exam_s2
+            FROM cotes c
+            JOIN eleves el ON c.eleve_id = el.id
+          `);
+          if (resSqlCotes.length > 0 && resSqlCotes[0].values.length > 0) {
+            const payloadCotes = [];
+            for (const r of resSqlCotes[0].values) {
+              const eleveUuid =
+                mapUuidParEleve.get(cleEleve(r[0], r[2], r[3], r[1])) ||
+                mapUuidParEleve.get(cleEleve(r[0], r[2], r[3], ""));
+              const cours = normaliserCours(r[4]);
+              if (eleveUuid && cours) {
+                payloadCotes.push({
+                  uuid: `${eleveUuid}_${cours}`,
+                  eleve_uuid: eleveUuid,
+                  cours,
+                  p1: Number(r[5] || 0),
+                  p2: Number(r[6] || 0),
+                  exam_s1: Number(r[7] || 0),
+                  p3: Number(r[8] || 0),
+                  p4: Number(r[9] || 0),
+                  exam_s2: Number(r[10] || 0),
+                  updated_at: new Date().toISOString(),
+                });
+              }
+            }
+            if (payloadCotes.length > 0) {
+              nbCotes = await envoyerParLots(url, key, "/rest/v1/cotes?on_conflict=uuid", payloadCotes, 250);
             }
           }
-          if (payloadCotes.length > 0) {
-            await fetch(`${url}/rest/v1/cotes?on_conflict=uuid`, {
-              method: "POST",
-              headers: headersApi(key, true),
-              body: JSON.stringify(payloadCotes),
-            });
-          }
+        } catch (_) {
+          // Table cotes absente dans ce fichier
         }
-      } catch (_) {
-        // Ignorer si la table cotes n'est pas présente dans l'ancien fichier
-      }
 
-      db.close();
-      await actualiserDonneesEnLigne();
-      afficherStatutSync(
-        `Fusion terminée : ${nbEleves} élève(s) ajouté(s), ${nbCotes} ligne(s) de cotes synchronisée(s).`
-      );
+        // 3. Fusionner toutes les évaluations P1-P4 (Journal A2)
+        if (window.JournalA2 && typeof window.JournalA2.importerEvaluationsDepuisDb === "function") {
+          nbEvals = await window.JournalA2.importerEvaluationsDepuisDb(db, mapUuidParEleve);
+        }
+
+        await actualiserDonneesEnLigne();
+        afficherStatutSync(
+          `Fusion terminée : ${nbEleves} élève(s), ${nbCotes} ligne(s) A6, ${nbEvals} travail(aux) P1-P4.`
+        );
+      } finally {
+        db.close();
+      }
     } catch (err) {
       afficherStatutSync(`Erreur lors de l'importation du .db : ${err.message}`, true);
+    } finally {
+      window.__importDbEnCours = false;
     }
   }
 
@@ -438,14 +470,20 @@
 
     const btnImport = document.getElementById("btn-import-db");
     const inpImport = document.getElementById("input-import-db");
-    btnImport?.addEventListener("click", () => inpImport?.click());
-    inpImport?.addEventListener("change", async () => {
-      const f = inpImport.files && inpImport.files[0];
-      if (f) {
-        await importerAncienneBaseDb(f);
-        inpImport.value = "";
-      }
-    });
+    if (btnImport && btnImport.dataset.syncDbBound !== "1") {
+      btnImport.dataset.syncDbBound = "1";
+      btnImport.addEventListener("click", () => inpImport?.click());
+    }
+    if (inpImport && inpImport.dataset.syncDbBound !== "1") {
+      inpImport.dataset.syncDbBound = "1";
+      inpImport.addEventListener("change", async () => {
+        const f = inpImport.files && inpImport.files[0];
+        if (f) {
+          await importerAncienneBaseDb(f);
+          inpImport.value = "";
+        }
+      });
+    }
   }
 
   window.SyncWeb = {
