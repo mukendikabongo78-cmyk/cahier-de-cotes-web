@@ -5,6 +5,19 @@
   let evaluationsCache = [];
   let coursEnBaseCache = ["PEDAGOGIE", "EDUCATION CIVIQUE", "MATHEMATIQUES"];
 
+  function normaliserClasse(classe) {
+    return String(classe || "").trim().replace(/1ème/gi, "1ère").replace(/\s+/g, " ").toUpperCase();
+  }
+
+  function normaliserCours(cours) {
+    return String(cours || "").trim().replace(/\s+/g, " ").toUpperCase();
+  }
+
+  function normaliserPeriode(periode) {
+    const p = String(periode || "P1").trim().toUpperCase();
+    return ["P1", "P2", "P3", "P4"].includes(p) ? p : "P1";
+  }
+
   function obtenirConfigSupabase() {
     const url =
       typeof SUPABASE_URL !== "undefined"
@@ -105,7 +118,6 @@
       return;
     }
 
-    // Mesure réelle si le texte dépasse la largeur disponible
     const mesure = document.createElement("span");
     mesure.style.position = "fixed";
     mesure.style.visibility = "hidden";
@@ -176,7 +188,7 @@
     const { url, key } = obtenirConfigSupabase();
     const setCours = new Set(["PEDAGOGIE", "EDUCATION CIVIQUE", "MATHEMATIQUES"]);
 
-    const coursInputVal = (document.getElementById("journal-cours")?.value || "").trim();
+    const coursInputVal = normaliserCours(document.getElementById("journal-cours")?.value || "");
     if (coursInputVal) setCours.add(coursInputVal);
 
     if (key) {
@@ -188,11 +200,11 @@
 
         if (resEval.ok) {
           const rowsEval = await resEval.json();
-          rowsEval.forEach((r) => r.cours && setCours.add(String(r.cours).trim()));
+          rowsEval.forEach((r) => r.cours && setCours.add(normaliserCours(r.cours)));
         }
         if (resCotes.ok) {
           const rowsCotes = await resCotes.json();
-          rowsCotes.forEach((r) => r.cours && setCours.add(String(r.cours).trim()));
+          rowsCotes.forEach((r) => r.cours && setCours.add(normaliserCours(r.cours)));
         }
       } catch (_) {
         // Conserver la liste locale en cas d'indisponibilité réseau ponctuelle
@@ -212,11 +224,11 @@
 
     const selectCours = document.getElementById("journal-select-cours");
     if (selectCours) {
-      const courant = (document.getElementById("journal-cours")?.value || "PEDAGOGIE").trim();
+      const courant = normaliserCours(document.getElementById("journal-cours")?.value || "PEDAGOGIE");
       selectCours.innerHTML = coursEnBaseCache
         .map((c) => {
           const esc = escapeHtml(c);
-          const sel = c === courant ? "selected" : "";
+          const sel = normaliserCours(c) === courant ? "selected" : "";
           return `<option value="${esc}" ${sel}>${escapeHtml(c)}</option>`;
         })
         .join("");
@@ -279,10 +291,12 @@
       return [];
     }
 
+    const coursNorm = normaliserCours(cours);
+    const periodeNorm = normaliserPeriode(periode);
+
     const params = new URLSearchParams({
       select: "*",
-      cours: `eq.${cours}`,
-      periode: `eq.${periode}`,
+      periode: `eq.${periodeNorm}`,
       order: "num_travail.asc",
     });
 
@@ -296,7 +310,12 @@
         return [];
       }
 
-      evaluationsCache = await res.json();
+      const rows = await res.json();
+      evaluationsCache = rows.filter(
+        (r) =>
+          normaliserCours(r.cours) === coursNorm &&
+          normaliserPeriode(r.periode) === periodeNorm
+      );
       return evaluationsCache;
     } catch (_) {
       evaluationsCache = [];
@@ -368,7 +387,7 @@
     maintenirOngletJournalVisible();
     synchroniserPeriode();
 
-    const cours = (document.getElementById("journal-cours")?.value || "PEDAGOGIE").trim();
+    const cours = normaliserCours(document.getElementById("journal-cours")?.value || "PEDAGOGIE");
     const maxPeriode = lireMaxPeriodeActuel();
 
     const elevesDispo = obtenirElevesDisponibles();
@@ -528,7 +547,7 @@
     maintenirOngletJournalVisible();
     rendreBoutonsClasses();
     await chargerListeCoursEnBase();
-    const cours = (document.getElementById("journal-cours")?.value || "PEDAGOGIE").trim();
+    const cours = normaliserCours(document.getElementById("journal-cours")?.value || "PEDAGOGIE");
     await chargerEvaluationsSupabase(cours, periodeActuelle);
     rendreGrilleJournal();
   }
@@ -540,7 +559,7 @@
       return false;
     }
 
-    const cours = (document.getElementById("journal-cours")?.value || "PEDAGOGIE").trim();
+    const cours = normaliserCours(document.getElementById("journal-cours")?.value || "PEDAGOGIE");
     if (!cours || !classeSelectionnee) {
       afficherMessageJournal("Veuillez renseigner un cours et sélectionner une classe.", true);
       return false;
@@ -589,13 +608,14 @@
     }
 
     try {
-      if (rowsToUpsert.length > 0) {
+      for (let i = 0; i < rowsToUpsert.length; i += 250) {
+        const lot = rowsToUpsert.slice(i, i + 250);
         const resUpsert = await fetch(
           `${url}/rest/v1/evaluations?on_conflict=eleve_uuid,cours,periode,num_travail`,
           {
             method: "POST",
             headers: headersJson(key, true),
-            body: JSON.stringify(rowsToUpsert),
+            body: JSON.stringify(lot),
           }
         );
         if (!resUpsert.ok) {
@@ -637,7 +657,7 @@
     if (!ok) return;
 
     const { url, key } = obtenirConfigSupabase();
-    const cours = (document.getElementById("journal-cours")?.value || "PEDAGOGIE").trim();
+    const cours = normaliserCours(document.getElementById("journal-cours")?.value || "PEDAGOGIE");
     const maxPeriode = lireMaxPeriodeActuel();
 
     const colonnePeriode = {
@@ -674,16 +694,19 @@
     }
 
     try {
-      const resCotes = await fetch(`${url}/rest/v1/cotes?on_conflict=uuid`, {
-        method: "POST",
-        headers: headersJson(key, true),
-        body: JSON.stringify(cotesPayload),
-      });
+      for (let i = 0; i < cotesPayload.length; i += 250) {
+        const lot = cotesPayload.slice(i, i + 250);
+        const resCotes = await fetch(`${url}/rest/v1/cotes?on_conflict=uuid`, {
+          method: "POST",
+          headers: headersJson(key, true),
+          body: JSON.stringify(lot),
+        });
 
-      if (!resCotes.ok) {
-        const errTxt = await resCotes.text();
-        afficherMessageJournal(`Erreur clôture Cahier (A6) : ${errTxt}`, true);
-        return;
+        if (!resCotes.ok) {
+          const errTxt = await resCotes.text();
+          afficherMessageJournal(`Erreur clôture Cahier (A6) : ${errTxt}`, true);
+          return;
+        }
       }
 
       if (typeof chargerDonnees === "function") {
@@ -699,12 +722,130 @@
     }
   }
 
+  async function importerEvaluationsDepuisDb(db, mapUuidExterne = null) {
+    if (!db) return 0;
+    const { url, key } = obtenirConfigSupabase();
+    if (!key) return 0;
+
+    let resSql;
+    try {
+      resSql = db.exec(`
+        SELECT el.nom, el.postnom, el.prenom, el.classe,
+               ev.cours, ev.periode, ev.date_eval, ev.type_travail,
+               ev.note, ev.max_note, ev.num_travail
+        FROM evaluations ev
+        JOIN eleves el ON ev.eleve_id = el.id
+      `);
+    } catch (_) {
+      try {
+        resSql = db.exec(`
+          SELECT el.nom, el.postnom, el.prenom, el.classe,
+                 ev.cours, ev.periode, ev.date_eval, ev.type_travail,
+                 ev.note, ev.max_note, NULL
+          FROM evaluations ev
+          JOIN eleves el ON ev.eleve_id = el.id
+        `);
+      } catch (_) {
+        return 0;
+      }
+    }
+
+    if (!resSql || !resSql.length || !resSql[0].values.length) return 0;
+
+    const mapUuid = new Map();
+    if (mapUuidExterne instanceof Map) {
+      mapUuidExterne.forEach((v, k) => mapUuid.set(k, v));
+    }
+
+    const elevesDispo = obtenirElevesDisponibles();
+    elevesDispo.forEach((e) => {
+      if (e.uuid) {
+        const kFull = [
+          String(e.nom || "").trim().toUpperCase(),
+          String(e.postnom || "").trim().toUpperCase(),
+          String(e.prenom || "").trim().toUpperCase(),
+          normaliserClasse(e.classe),
+        ].join("|");
+        const kBase = [
+          String(e.nom || "").trim().toUpperCase(),
+          "",
+          String(e.prenom || "").trim().toUpperCase(),
+          normaliserClasse(e.classe),
+        ].join("|");
+        mapUuid.set(kFull, e.uuid);
+        if (!mapUuid.has(kBase)) mapUuid.set(kBase, e.uuid);
+      }
+    });
+
+    const payload = [];
+    resSql[0].values.forEach((r, idx) => {
+      const kFull = [
+        String(r[0] || "").trim().toUpperCase(),
+        String(r[1] || "").trim().toUpperCase(),
+        String(r[2] || "").trim().toUpperCase(),
+        normaliserClasse(r[3]),
+      ].join("|");
+      const kBase = [
+        String(r[0] || "").trim().toUpperCase(),
+        "",
+        String(r[2] || "").trim().toUpperCase(),
+        normaliserClasse(r[3]),
+      ].join("|");
+      const eleveUuid = mapUuid.get(kFull) || mapUuid.get(kBase);
+      const cours = normaliserCours(r[4]);
+      const periode = normaliserPeriode(r[5]);
+      const numTravail = Number(r[10]) || (idx % NB_EVALUATIONS) + 1;
+      if (eleveUuid && cours) {
+        payload.push({
+          eleve_uuid: eleveUuid,
+          cours,
+          periode,
+          num_travail: numTravail,
+          date_eval: String(r[6] || ""),
+          type_travail: String(r[7] || `Travail ${numTravail}`),
+          note: Number(r[8] || 0),
+          max_note: Number(r[9] || 10),
+          updated_at: new Date().toISOString(),
+        });
+      }
+    });
+
+    if (!payload.length) return 0;
+
+    let envoyees = 0;
+    for (let i = 0; i < payload.length; i += 250) {
+      const lot = payload.slice(i, i + 250);
+      const res = await fetch(
+        `${url}/rest/v1/evaluations?on_conflict=eleve_uuid,cours,periode,num_travail`,
+        {
+          method: "POST",
+          headers: headersJson(key, true),
+          body: JSON.stringify(lot),
+        }
+      );
+      if (!res.ok) {
+        throw new Error(`Erreur import evaluations (${res.status}) : ${await res.text()}`);
+      }
+      envoyees += lot.length;
+    }
+
+    await chargerEvaluationsEtRendreGrille();
+    return envoyees;
+  }
+
+  async function synchroniserToutComplet() {
+    if (typeof chargerDonnees === "function") {
+      await chargerDonnees();
+    }
+    await chargerEvaluationsEtRendreGrille();
+  }
+
   function initialiserEventsJournal() {
     const selPeriode = document.getElementById("journal-periode");
     if (selPeriode) {
-      periodeActuelle = selPeriode.value || "P1";
+      periodeActuelle = normaliserPeriode(selPeriode.value || "P1");
       selPeriode.addEventListener("change", async () => {
-        periodeActuelle = selPeriode.value;
+        periodeActuelle = normaliserPeriode(selPeriode.value);
         await chargerEvaluationsEtRendreGrille();
       });
     }
@@ -771,6 +912,8 @@
   window.JournalA2 = {
     rafraichir: chargerEvaluationsEtRendreGrille,
     recalculer: recalculerTousLesTotaux,
+    importerEvaluationsDepuisDb,
+    synchroniserToutComplet,
   };
 
   window.addEventListener("DOMContentLoaded", () => {

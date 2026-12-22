@@ -14,18 +14,45 @@ const TITRES_ONGLETS = {
   cartes: "Cartes Scolaires PDF",
 };
 
-function headersSupabase() {
-  return {
-    "apikey": SUPABASE_KEY,
-    "Authorization": `Bearer ${SUPABASE_KEY}`,
+function normaliserClasseWeb(classe) {
+  return String(classe || "").trim().replace(/1ème/gi, "1ère").replace(/\s+/g, " ").toUpperCase();
+}
+
+function normaliserCoursWeb(cours) {
+  return String(cours || "").trim().replace(/\s+/g, " ").toUpperCase();
+}
+
+function normaliserPeriodeWeb(periode) {
+  const p = String(periode || "P1").trim().toUpperCase();
+  return ["P1", "P2", "P3", "P4"].includes(p) ? p : "P1";
+}
+
+function cleEleveWeb(nom, prenom, classe, postnom = "") {
+  return [
+    String(nom || "").trim().toUpperCase(),
+    String(postnom || "").trim().toUpperCase(),
+    String(prenom || "").trim().toUpperCase(),
+    normaliserClasseWeb(classe),
+  ].join("|");
+}
+
+function headersSupabase(upsert = false) {
+  const h = {
+    apikey: SUPABASE_KEY,
+    Authorization: `Bearer ${SUPABASE_KEY}`,
     "Content-Type": "application/json",
-    "Prefer": "return=representation",
+    Prefer: "return=representation",
   };
+  if (upsert) {
+    h.Prefer = "resolution=merge-duplicates,return=representation";
+  }
+  return h;
 }
 
 // Génération d'UUID v5 compatible avec uuid.uuid5(uuid.NAMESPACE_DNS, cle) en Python
 async function genererUuidV5(nom, prenom, classe) {
-  const cle = `${nom || ""}-${prenom || ""}-${classe || ""}`.trim().toLowerCase();
+  const classeNorm = normaliserClasseWeb(classe);
+  const cle = `${nom || ""}-${prenom || ""}-${classeNorm}`.trim().toLowerCase();
   const namespaceBytes = Uint8Array.from([
     0x6b, 0xa7, 0xb8, 0x10, 0x9d, 0xad, 0x11, 0xd1,
     0x80, 0xb4, 0x00, 0xc0, 0x4f, 0xd4, 0x30, 0xc8,
@@ -43,6 +70,54 @@ async function genererUuidV5(nom, prenom, classe) {
 
   const hex = Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
   return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20, 32)}`;
+}
+
+async function envoyerParLots(endpoint, lignes, batchSize = 250) {
+  let envoyees = 0;
+  for (let i = 0; i < lignes.length; i += batchSize) {
+    const lot = lignes.slice(i, i + batchSize);
+    const res = await fetch(`${SUPABASE_URL}${endpoint}`, {
+      method: "POST",
+      headers: headersSupabase(true),
+      body: JSON.stringify(lot),
+    });
+    if (!res.ok) {
+      const txt = await res.text();
+      throw new Error(`Supabase ${endpoint} (${res.status}) : ${txt}`);
+    }
+    envoyees += lot.length;
+  }
+  return envoyees;
+}
+
+async function chargerSqlJsSiBesoin() {
+  if (typeof window.initSqlJs === "function") {
+    return window.initSqlJs({
+      locateFile: (file) => `https://cdnjs.cloudflare.com/ajax/libs/sql.js/1.10.3/${file}`,
+    });
+  }
+  await new Promise((resolve, reject) => {
+    const existing = document.querySelector('script[data-sqljs="1"]');
+    if (existing) {
+      existing.addEventListener("load", resolve, { once: true });
+      existing.addEventListener("error", reject, { once: true });
+      return;
+    }
+    const script = document.createElement("script");
+    script.src = "https://cdnjs.cloudflare.com/ajax/libs/sql.js/1.10.3/sql-wasm.js";
+    script.async = true;
+    script.dataset.sqljs = "1";
+    script.onload = resolve;
+    script.onerror = () => reject(new Error("Impossible de charger sql.js depuis le CDN."));
+    document.head.appendChild(script);
+  });
+
+  if (typeof window.initSqlJs !== "function") {
+    throw new Error("initSqlJs indisponible après chargement.");
+  }
+  return window.initSqlJs({
+    locateFile: (file) => `https://cdnjs.cloudflare.com/ajax/libs/sql.js/1.10.3/${file}`,
+  });
 }
 
 // Splash screen d'environ 7 secondes (7 étapes x 1000 ms = ~7000 ms)
@@ -63,12 +138,12 @@ async function lancerSplashScreen() {
   ];
 
   for (const [pct, texte] of etapes) {
-    progressEl.style.width = `${pct}%`;
-    statusEl.textContent = texte;
+    if (progressEl) progressEl.style.width = `${pct}%`;
+    if (statusEl) statusEl.textContent = texte;
     await new Promise((r) => setTimeout(r, 1000));
   }
 
-  splashEl.classList.add("hidden");
+  if (splashEl) splashEl.classList.add("hidden");
   if (window.AbonnementWeb && typeof window.AbonnementWeb.verifierAcces === "function") {
     const autorise = await window.AbonnementWeb.verifierAcces();
     if (!autorise) {
@@ -99,15 +174,16 @@ function activerOnglet(nomOnglet) {
 
   if (nomOnglet === "journal") {
     afficherApercuJournal();
+    if (window.JournalA2 && typeof window.JournalA2.rafraichir === "function") {
+      window.JournalA2.rafraichir();
+    }
   }
 }
 
 function dedupliquerEleves(eleves) {
   const vus = new Set();
   return eleves.filter((e) => {
-    const cle = `${e.nom || ""}|${e.prenom || ""}|${e.classe || ""}`
-      .trim()
-      .toLowerCase();
+    const cle = cleEleveWeb(e.nom, e.prenom, e.classe, e.postnom);
     if (vus.has(cle)) return false;
     vus.add(cle);
     return true;
@@ -117,7 +193,7 @@ function dedupliquerEleves(eleves) {
 async function chargerEleves() {
   if (!SUPABASE_KEY) return [];
   const resEleves = await fetch(`${SUPABASE_URL}/rest/v1/eleves?select=*&order=id.asc`, {
-    headers: headersSupabase(),
+    headers: headersSupabase(false),
   });
   if (!resEleves.ok) {
     throw new Error(await resEleves.text());
@@ -137,20 +213,22 @@ async function chargerDonnees() {
   const listeCotesEl = document.getElementById("liste-cotes");
 
   if (!SUPABASE_KEY) {
-    listeElevesEl.innerHTML = `<p>Ajoutez votre clé publishable Supabase dans <code>web_app/app.js</code> pour charger les données en ligne.</p>`;
-    listeCotesEl.innerHTML = "";
+    if (listeElevesEl) {
+      listeElevesEl.innerHTML = `<p>Ajoutez votre clé publishable Supabase dans <code>web_app/app.js</code> pour charger les données en ligne.</p>`;
+    }
+    if (listeCotesEl) listeCotesEl.innerHTML = "";
     return;
   }
 
   try {
     const [resEleves, resCotes] = await Promise.all([
-      fetch(`${SUPABASE_URL}/rest/v1/eleves?select=*&order=id.asc`, { headers: headersSupabase() }),
-      fetch(`${SUPABASE_URL}/rest/v1/cotes?select=*&order=id.asc`, { headers: headersSupabase() }),
+      fetch(`${SUPABASE_URL}/rest/v1/eleves?select=*&order=id.asc`, { headers: headersSupabase(false) }),
+      fetch(`${SUPABASE_URL}/rest/v1/cotes?select=*&order=id.asc`, { headers: headersSupabase(false) }),
     ]);
 
     if (!resEleves.ok) {
       const errTxt = await resEleves.text();
-      listeElevesEl.innerHTML = `<p>Erreur Supabase (${resEleves.status}) : ${errTxt}</p>`;
+      if (listeElevesEl) listeElevesEl.innerHTML = `<p>Erreur Supabase (${resEleves.status}) : ${errTxt}</p>`;
       return;
     }
 
@@ -165,7 +243,7 @@ async function chargerDonnees() {
     afficherCotes(toutesLesCotes);
     afficherApercuJournal();
   } catch (err) {
-    listeElevesEl.innerHTML = `<p>Erreur de chargement : ${err.message}</p>`;
+    if (listeElevesEl) listeElevesEl.innerHTML = `<p>Erreur de chargement : ${err.message}</p>`;
   }
 }
 
@@ -295,7 +373,7 @@ async function supprimerEleve(cleEncoded) {
 
     const res = await fetch(urlDelete, {
       method: "DELETE",
-      headers: headersSupabase(),
+      headers: headersSupabase(false),
     });
 
     if (!res.ok) {
@@ -335,7 +413,7 @@ async function supprimerClasseSelectionnee() {
       `${SUPABASE_URL}/rest/v1/eleves?classe=eq.${encodeURIComponent(classeChoisie)}`,
       {
         method: "DELETE",
-        headers: headersSupabase(),
+        headers: headersSupabase(false),
       }
     );
 
@@ -353,8 +431,9 @@ async function supprimerClasseSelectionnee() {
 }
 
 function afficherEleves() {
-  const filtre = document.getElementById("filtre-classe").value;
+  const filtre = document.getElementById("filtre-classe")?.value || "Toutes";
   const container = document.getElementById("liste-eleves");
+  if (!container) return;
 
   const filtres = filtre === "Toutes"
     ? tousLesEleves
@@ -396,6 +475,7 @@ function afficherEleves() {
 
 function afficherCotes(cotes) {
   const container = document.getElementById("liste-cotes");
+  if (!container) return;
   if (!cotes.length) {
     container.innerHTML = `<p>Aucune cote trouvée.</p>`;
     return;
@@ -451,11 +531,160 @@ function afficherApercuJournal() {
     .join("");
 }
 
+async function importerBaseSqliteEnLigne(fichier) {
+  const feedback = document.getElementById("feedback-msg");
+  if (!fichier) return;
+
+  if (!SUPABASE_KEY) {
+    if (feedback) feedback.textContent = "Clé Supabase manquante dans web_app/app.js.";
+    return;
+  }
+
+  if (feedback) {
+    feedback.textContent = `Lecture de « ${fichier.name} » en cours...`;
+  }
+
+  try {
+    const buffer = await fichier.arrayBuffer();
+    const SQL = await chargerSqlJsSiBesoin();
+    const db = new SQL.Database(new Uint8Array(buffer));
+
+    try {
+      // 1. Importer d'abord tous les élèves du .db (avec UUID v5 aligné sur Python)
+      const resEleves = db.exec("SELECT nom, postnom, prenom, genre, classe FROM eleves");
+      const elevesPayload = [];
+      const mapUuidLocal = new Map();
+
+      if (resEleves.length && resEleves[0].values.length) {
+        for (const row of resEleves[0].values) {
+          const nom = String(row[0] || "").trim();
+          const postnom = String(row[1] || "").trim();
+          const prenom = String(row[2] || "").trim();
+          const genre = String(row[3] || "").trim();
+          const classe = String(row[4] || "").trim().replace(/1ème/gi, "1ère");
+          if (!nom && !prenom) continue;
+
+          const uuid = await genererUuidV5(nom, prenom, classe);
+          elevesPayload.push({ uuid, nom, postnom, prenom, genre, classe });
+          mapUuidLocal.set(cleEleveWeb(nom, prenom, classe, postnom), uuid);
+          mapUuidLocal.set(cleEleveWeb(nom, prenom, classe, ""), uuid);
+        }
+      }
+
+      if (elevesPayload.length) {
+        await envoyerParLots("/rest/v1/eleves?on_conflict=uuid", elevesPayload, 200);
+      }
+
+      // Recharger la liste Supabase pour fusionner les UUID existants
+      await chargerDonnees();
+      tousLesEleves.forEach((e) => {
+        if (e.uuid) {
+          mapUuidLocal.set(cleEleveWeb(e.nom, e.prenom, e.classe, e.postnom), e.uuid);
+          mapUuidLocal.set(cleEleveWeb(e.nom, e.prenom, e.classe, ""), e.uuid);
+        }
+      });
+
+      // 2. Importer les cotes (A6) si présentes
+      let nbCotes = 0;
+      try {
+        const resCotes = db.exec(`
+          SELECT el.nom, el.postnom, el.prenom, el.classe,
+                 c.cours, c.p1, c.p2, c.exam_s1, c.p3, c.p4, c.exam_s2
+          FROM cotes c
+          JOIN eleves el ON c.eleve_id = el.id
+        `);
+        if (resCotes.length && resCotes[0].values.length) {
+          const cotesPayload = [];
+          for (const row of resCotes[0].values) {
+            const [nom, postnom, prenom, classe, cours, p1, p2, ex1, p3, p4, ex2] = row;
+            const uid =
+              mapUuidLocal.get(cleEleveWeb(nom, prenom, classe, postnom)) ||
+              mapUuidLocal.get(cleEleveWeb(nom, prenom, classe, ""));
+            const coursNorm = normaliserCoursWeb(cours);
+            if (!uid || !coursNorm) continue;
+            cotesPayload.push({
+              uuid: `${uid}_${coursNorm}`,
+              eleve_uuid: uid,
+              cours: coursNorm,
+              p1: p1 ?? 0,
+              p2: p2 ?? 0,
+              exam_s1: ex1 ?? 0,
+              p3: p3 ?? 0,
+              p4: p4 ?? 0,
+              exam_s2: ex2 ?? 0,
+              updated_at: new Date().toISOString(),
+            });
+          }
+          if (cotesPayload.length) {
+            nbCotes = await envoyerParLots("/rest/v1/cotes?on_conflict=uuid", cotesPayload, 250);
+          }
+        }
+      } catch (_) {
+        // Table cotes absente dans ce fichier
+      }
+
+      // 3. Importer toutes les évaluations P1-P4 (Journal A2) via JournalA2
+      let nbEvals = 0;
+      if (window.JournalA2 && typeof window.JournalA2.importerEvaluationsDepuisDb === "function") {
+        nbEvals = await window.JournalA2.importerEvaluationsDepuisDb(db, mapUuidLocal);
+      }
+
+      await chargerDonnees();
+      if (window.JournalA2 && typeof window.JournalA2.rafraichir === "function") {
+        await window.JournalA2.rafraichir();
+      }
+
+      if (feedback) {
+        feedback.textContent =
+          `Import terminé (${fichier.name}) : ${elevesPayload.length} élève(s), ` +
+          `${nbCotes} ligne(s) A6, ${nbEvals} travail(aux) P1-P4 synchronisé(s).`;
+      }
+    } finally {
+      db.close();
+    }
+  } catch (err) {
+    if (feedback) {
+      feedback.textContent = `Erreur import .db : ${err.message}`;
+    }
+  }
+}
+
+function initialiserBoutonImportDb() {
+  const inputFile = document.createElement("input");
+  inputFile.type = "file";
+  inputFile.accept = ".db,application/x-sqlite3";
+  inputFile.style.display = "none";
+  inputFile.id = "input-import-db-hidden";
+  document.body.appendChild(inputFile);
+
+  inputFile.addEventListener("change", async (e) => {
+    const fichier = e.target.files && e.target.files[0];
+    if (fichier) {
+      await importerBaseSqliteEnLigne(fichier);
+    }
+    inputFile.value = "";
+  });
+
+  const candidats = Array.from(document.querySelectorAll("button, a")).filter((el) => {
+    const txt = (el.textContent || "").trim().toLowerCase();
+    return txt.includes("importer") && (txt.includes(".db") || txt.includes("db"));
+  });
+
+  candidats.forEach((btn) => {
+    if (btn.dataset.importDbBound === "1") return;
+    btn.dataset.importDbBound = "1";
+    btn.addEventListener("click", (ev) => {
+      ev.preventDefault();
+      inputFile.click();
+    });
+  });
+}
+
 document.querySelectorAll(".tab-btn").forEach((btn) => {
   btn.addEventListener("click", () => activerOnglet(btn.dataset.tab));
 });
 
-document.getElementById("form-eleve").addEventListener("submit", async (e) => {
+document.getElementById("form-eleve")?.addEventListener("submit", async (e) => {
   e.preventDefault();
   const feedback = document.getElementById("feedback-msg");
 
@@ -486,7 +715,7 @@ document.getElementById("form-eleve").addEventListener("submit", async (e) => {
 
     const resPatch = await fetch(urlPatch, {
       method: "PATCH",
-      headers: headersSupabase(),
+      headers: headersSupabase(false),
       body: JSON.stringify({ nom, postnom, prenom, classe }),
     });
 
@@ -504,10 +733,7 @@ document.getElementById("form-eleve").addEventListener("submit", async (e) => {
 
   const res = await fetch(`${SUPABASE_URL}/rest/v1/eleves?on_conflict=uuid`, {
     method: "POST",
-    headers: {
-      ...headersSupabase(),
-      "Prefer": "resolution=merge-duplicates,return=representation",
-    },
+    headers: headersSupabase(true),
     body: JSON.stringify([{ uuid, nom, postnom, prenom, classe }]),
   });
 
@@ -520,7 +746,7 @@ document.getElementById("form-eleve").addEventListener("submit", async (e) => {
   }
 });
 
-document.getElementById("filtre-classe").addEventListener("change", () => {
+document.getElementById("filtre-classe")?.addEventListener("change", () => {
   mettreAJourBoutonClasse();
   afficherEleves();
 });
@@ -538,7 +764,16 @@ if (btnSupprClasseEl) {
   }
 });
 
+window.AppWeb = {
+  normaliserClasseWeb,
+  normaliserCoursWeb,
+  normaliserPeriodeWeb,
+  cleEleveWeb,
+  importerBaseSqliteEnLigne,
+};
+
 window.addEventListener("DOMContentLoaded", async () => {
+  initialiserBoutonImportDb();
   await lancerSplashScreen();
   if (typeof chargerDonnees === "function") {
     await chargerDonnees();
