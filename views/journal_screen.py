@@ -1,4 +1,5 @@
 import os
+import threading
 from kivy.graphics import Color, Rectangle
 from kivy.uix.boxlayout import BoxLayout
 from kivy.uix.button import Button
@@ -621,6 +622,18 @@ class JournalScreen(Screen):
 
             self.calculer_total_eleve(e.id)
 
+    def _pousser_evaluations_arriere_plan(self):
+        """Déclenche une poussée non bloquante des travaux P1-P4 vers Supabase si disponible."""
+        def _worker():
+            try:
+                from utils.sync_manager import DB_NOUVELLE, SyncManager
+                if hasattr(SyncManager, "_synchroniser_evaluations_supabase"):
+                    SyncManager._synchroniser_evaluations_supabase(DB_NOUVELLE)
+            except Exception:
+                pass
+
+        threading.Thread(target=_worker, daemon=True).start()
+
     def sauvegarder_travaux(self, instance=None):
         """Enregistre ou supprime les cotes des travaux dans la BD sans clôturer."""
         if not self.classe_selectionnee:
@@ -659,6 +672,8 @@ class JournalScreen(Screen):
                     except Exception as e:
                         print(f"Erreur lors de la suppression de la note vide : {e}")
 
+        self._pousser_evaluations_arriere_plan()
+
         if instance:
             popup = Popup(
                 title="Enregistrement Réussi",
@@ -681,6 +696,8 @@ class JournalScreen(Screen):
             periode=self.periode_actuelle,
             max_periode=self.max_periode,
         )
+
+        self._pousser_evaluations_arriere_plan()
 
         popup = Popup(
             title="Clôture Réussie",
