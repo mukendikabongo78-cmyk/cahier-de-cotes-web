@@ -52,6 +52,17 @@
     ].join("|");
   }
 
+  function deduplicquerParCle(lignes, getCle) {
+    const map = new Map();
+    for (const ligne of lignes || []) {
+      const cle = getCle(ligne);
+      if (cle) {
+        map.set(cle, ligne);
+      }
+    }
+    return Array.from(map.values());
+  }
+
   async function upsertParLots(url, key, endpoint, lignes, label) {
     if (!Array.isArray(lignes) || lignes.length === 0) {
       return { envoyees: 0, erreurs: [] };
@@ -284,7 +295,7 @@
       }
     }
 
-    const payload = [];
+    const payloadBrut = [];
     for (let idx = 0; idx < elevesImporter.length; idx++) {
       const e = elevesImporter[idx];
       const nom = String(e.nom || "").trim();
@@ -301,9 +312,10 @@
             ? crypto.randomUUID()
             : `imp-${Date.now()}-${idx}`);
 
-      payload.push({ uuid: uuidGen, nom, postnom, prenom, classe });
+      payloadBrut.push({ uuid: uuidGen, nom, postnom, prenom, classe });
     }
 
+    const payload = deduplicquerParCle(payloadBrut, (e) => e.uuid);
     const resEleves = await upsertParLots(url, key, "/rest/v1/eleves?on_conflict=uuid", payload, "eleves");
     await actualiserDonneesEnLigne();
 
@@ -361,7 +373,7 @@
     }
 
     const rows = resSql[0].values;
-    const payload = [];
+    const mapPayload = new Map();
     let ignorees = 0;
 
     for (let idx = 0; idx < rows.length; idx++) {
@@ -383,7 +395,8 @@
       }
 
       const numTravail = Number(r[10]) || (idx % 10) + 1;
-      payload.push({
+      const cleConflit = `${eleveUuid}|${cours}|${periode}|${numTravail}`;
+      mapPayload.set(cleConflit, {
         eleve_uuid: eleveUuid,
         cours,
         periode,
@@ -396,6 +409,7 @@
       });
     }
 
+    const payload = Array.from(mapPayload.values());
     const resUpsert = await upsertParLots(
       url,
       key,
@@ -461,7 +475,7 @@
         });
 
         const resSqlEleves = db.exec("SELECT nom, postnom, prenom, classe FROM eleves");
-        const elevesPayload = [];
+        const elevesPayloadBrut = [];
         if (resSqlEleves.length > 0 && resSqlEleves[0].values.length > 0) {
           for (let i = 0; i < resSqlEleves[0].values.length; i++) {
             const row = resSqlEleves[0].values[i];
@@ -482,12 +496,13 @@
                   ? crypto.randomUUID()
                   : `db-${Date.now()}-${i}`);
 
-            elevesPayload.push({ uuid: uuidGen, nom, postnom, prenom, classe });
+            elevesPayloadBrut.push({ uuid: uuidGen, nom, postnom, prenom, classe });
             mapUuidParEleve.set(kFull, uuidGen);
             if (!mapUuidParEleve.has(kBase)) mapUuidParEleve.set(kBase, uuidGen);
           }
         }
 
+        const elevesPayload = deduplicquerParCle(elevesPayloadBrut, (e) => e.uuid);
         if (elevesPayload.length > 0) {
           const resEl = await upsertParLots(url, key, "/rest/v1/eleves?on_conflict=uuid", elevesPayload, "eleves");
           nbEleves = resEl.envoyees;
@@ -506,14 +521,14 @@
             JOIN eleves el ON c.eleve_id = el.id
           `);
           if (resSqlCotes.length > 0 && resSqlCotes[0].values.length > 0) {
-            const payloadCotes = [];
+            const payloadCotesBrut = [];
             for (const r of resSqlCotes[0].values) {
               const eleveUuid =
                 mapUuidParEleve.get(cleEleve(r[0], r[2], r[3], r[1])) ||
                 mapUuidParEleve.get(cleEleve(r[0], r[2], r[3], ""));
               const cours = normaliserCours(r[4]);
               if (eleveUuid && cours) {
-                payloadCotes.push({
+                payloadCotesBrut.push({
                   uuid: `${eleveUuid}_${cours}`,
                   eleve_uuid: eleveUuid,
                   cours,
@@ -527,6 +542,7 @@
                 });
               }
             }
+            const payloadCotes = deduplicquerParCle(payloadCotesBrut, (c) => c.uuid);
             if (payloadCotes.length > 0) {
               const resCo = await upsertParLots(url, key, "/rest/v1/cotes?on_conflict=uuid", payloadCotes, "cotes");
               nbCotes = resCo.envoyees;
