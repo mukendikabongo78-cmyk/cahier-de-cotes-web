@@ -1,10 +1,13 @@
 (function () {
   const NB_EVALUATIONS = 10;
   const BATCH_SIZE = 250;
+  const STORAGE_PONDERATIONS_KEY = "cahier_cotes_ponderations_v1";
   let periodeActuelle = "P1";
   let classeSelectionnee = "";
   let evaluationsCache = [];
   let coursEnBaseCache = ["PEDAGOGIE", "EDUCATION CIVIQUE", "MATHEMATIQUES"];
+  let ponderationsCache = {};
+  let ponderationsChargeesDist = false;
 
   function normaliserClasse(classe) {
     return String(classe || "")
@@ -32,6 +35,31 @@
     ].join("|");
   }
 
+  function clePonderation(classe, cours, periode) {
+    return [
+      normaliserClasse(classe || "GLOBAL"),
+      normaliserCours(cours || "PEDAGOGIE"),
+      normaliserPeriode(periode || "P1"),
+    ].join("|");
+  }
+
+  function chargerPonderationsLocales() {
+    try {
+      const raw = localStorage.getItem(STORAGE_PONDERATIONS_KEY);
+      if (!raw) return {};
+      const parsed = JSON.parse(raw);
+      return parsed && typeof parsed === "object" ? parsed : {};
+    } catch (_) {
+      return {};
+    }
+  }
+
+  function sauvegarderPonderationsLocales() {
+    try {
+      localStorage.setItem(STORAGE_PONDERATIONS_KEY, JSON.stringify(ponderationsCache));
+    } catch (_) {}
+  }
+
   function obtenirConfigSupabase() {
     const url =
       typeof SUPABASE_URL !== "undefined"
@@ -55,6 +83,98 @@
       h.Prefer = "resolution=merge-duplicates,return=representation";
     }
     return h;
+  }
+
+  async function chargerPonderationsSupabase() {
+    if (ponderationsChargeesDist) return;
+    ponderationsCache = { ...chargerPonderationsLocales(), ...ponderationsCache };
+
+    const { url, key } = obtenirConfigSupabase();
+    if (!key) return;
+
+    try {
+      const res = await fetch(`${url}/rest/v1/config_ponderations?select=*`, {
+        headers: headersJson(key, false),
+      });
+      if (!res.ok) return;
+      const rows = await res.json();
+      if (Array.isArray(rows)) {
+        rows.forEach((r) => {
+          const val = parseFloat(r.max_periode);
+          if (!Number.isNaN(val) && val > 0) {
+            const cle = clePonderation(r.classe, r.cours, r.periode);
+            ponderationsCache[cle] = val;
+          }
+        });
+        sauvegarderPonderationsLocales();
+        ponderationsChargeesDist = true;
+      }
+    } catch (_) {
+      // Table optionnelle côté Supabase : le repli localStorage reste actif
+    }
+  }
+
+  async function enregistrerPonderation(classe, cours, periode, maxPeriode) {
+    const val = parseFloat(maxPeriode);
+    if (Number.isNaN(val) || val <= 0) return;
+
+    const clNorm = normaliserClasse(classe || "GLOBAL");
+    const coNorm = normaliserCours(cours || "PEDAGOGIE");
+    const peNorm = normaliserPeriode(periode || "P1");
+    const cle = clePonderation(clNorm, coNorm, peNorm);
+
+    ponderationsCache = { ...chargerPonderationsLocales(), ...ponderationsCache };
+    ponderationsCache[cle] = val;
+    sauvegarderPonderationsLocales();
+
+    const { url, key } = obtenirConfigSupabase();
+    if (!key) return;
+
+    try {
+      await fetch(`${url}/rest/v1/config_ponderations?on_conflict=classe,cours,periode`, {
+        method: "POST",
+        headers: headersJson(key, true),
+        body: JSON.stringify([
+          {
+            classe: clNorm,
+            cours: coNorm,
+            periode: peNorm,
+            max_periode: val,
+            updated_at: new Date().toISOString(),
+          },
+        ]),
+      });
+    } catch (_) {
+      // Silencieux si la table config_ponderations n'existe pas encore dans Supabase
+    }
+  }
+
+  function resoudrePonderation(classe, cours, periode) {
+    ponderationsCache = { ...chargerPonderationsLocales(), ...ponderationsCache };
+    const candidates = [
+      clePonderation(classe, cours, periode),
+      clePonderation("GLOBAL", cours, periode),
+      clePonderation(classe, cours, "P1"),
+      clePonderation("GLOBAL", cours, "P1"),
+    ];
+    for (const cle of candidates) {
+      const val = parseFloat(ponderationsCache[cle]);
+      if (!Number.isNaN(val) && val > 0) {
+        return val;
+      }
+    }
+    return null;
+  }
+
+  function appliquerPonderationPourContexte(classe, cours, periode) {
+    const inp = document.getElementById("journal-max-periode");
+    if (!inp) return lireMaxPeriodeActuel();
+    const trouvée = resoudrePonderation(classe, cours, periode);
+    if (trouvée !== null) {
+      inp.value = String(Math.round(trouvée * 100) / 100);
+      return trouvée;
+    }
+    return lireMaxPeriodeActuel();
   }
 
   function obtenirElevesDisponibles() {
@@ -292,6 +412,10 @@
         if (selectClasse && [...selectClasse.options].some((o) => o.value === cl)) {
           selectClasse.value = cl;
         }
+        const coursCourant = normaliserCours(
+          document.getElementById("journal-cours")?.value || "PEDAGOGIE"
+        );
+        appliquerPonderationPourContexte(classeSelectionnee, coursCourant, periodeActuelle);
         rendreBoutonsClasses();
         await chargerEvaluationsEtRendreGrille();
       });
@@ -403,7 +527,11 @@
     synchroniserPeriode();
 
     const cours = normaliserCours(document.getElementById("journal-cours")?.value || "PEDAGOGIE");
-    const maxPeriode = lireMaxPeriodeActuel();
+    const maxPeriode = appliquerPonderationPourContexte(
+      classeSelectionnee,
+      cours,
+      periodeActuelle
+    );
 
     const elevesDispo = obtenirElevesDisponibles();
     if (!classeSelectionnee && elevesDispo.length > 0) {
@@ -560,9 +688,11 @@
 
   async function chargerEvaluationsEtRendreGrille() {
     maintenirOngletJournalVisible();
+    await chargerPonderationsSupabase();
     rendreBoutonsClasses();
     await chargerListeCoursEnBase();
     const cours = normaliserCours(document.getElementById("journal-cours")?.value || "PEDAGOGIE");
+    appliquerPonderationPourContexte(classeSelectionnee, cours, periodeActuelle);
     await chargerEvaluationsSupabase(cours, periodeActuelle);
     rendreGrilleJournal();
   }
@@ -579,6 +709,8 @@
       afficherMessageJournal("Veuillez renseigner un cours et sélectionner une classe.", true);
       return false;
     }
+
+    await enregistrerPonderation(classeSelectionnee, cours, periodeActuelle, lireMaxPeriodeActuel());
 
     const elevesClasse = obtenirElevesDisponibles().filter(
       (e) => e.classe === classeSelectionnee && e.uuid
@@ -674,6 +806,7 @@
     const { url, key } = obtenirConfigSupabase();
     const cours = normaliserCours(document.getElementById("journal-cours")?.value || "PEDAGOGIE");
     const maxPeriode = lireMaxPeriodeActuel();
+    await enregistrerPonderation(classeSelectionnee, cours, periodeActuelle, maxPeriode);
 
     const colonnePeriode = {
       P1: "p1",
@@ -868,11 +1001,17 @@
   }
 
   function initialiserEventsJournal() {
+    ponderationsCache = chargerPonderationsLocales();
+
     const selPeriode = document.getElementById("journal-periode");
     if (selPeriode) {
       periodeActuelle = normaliserPeriode(selPeriode.value || "P1");
       selPeriode.addEventListener("change", async () => {
         periodeActuelle = normaliserPeriode(selPeriode.value);
+        const coursCourant = normaliserCours(
+          document.getElementById("journal-cours")?.value || "PEDAGOGIE"
+        );
+        appliquerPonderationPourContexte(classeSelectionnee, coursCourant, periodeActuelle);
         await chargerEvaluationsEtRendreGrille();
       });
     }
@@ -885,11 +1024,19 @@
           inpCours.value = selCours.value;
           rafraichirBandeDefilante("journal-cours-box");
         }
+        const coursCourant = normaliserCours(selCours.value || "PEDAGOGIE");
+        appliquerPonderationPourContexte(classeSelectionnee, coursCourant, periodeActuelle);
         await chargerEvaluationsEtRendreGrille();
       });
     }
 
-    lierChampDefilant("journal-cours-box");
+    lierChampDefilant("journal-cours-box", () => {
+      const coursCourant = normaliserCours(
+        document.getElementById("journal-cours")?.value || "PEDAGOGIE"
+      );
+      appliquerPonderationPourContexte(classeSelectionnee, coursCourant, periodeActuelle);
+      recalculerTousLesTotaux();
+    });
 
     const selClasse = document.getElementById("journal-classe");
     if (selClasse) {
@@ -897,6 +1044,10 @@
         if (selClasse.value && selClasse.value !== "Toutes") {
           classeSelectionnee = selClasse.value;
         }
+        const coursCourant = normaliserCours(
+          document.getElementById("journal-cours")?.value || "PEDAGOGIE"
+        );
+        appliquerPonderationPourContexte(classeSelectionnee, coursCourant, periodeActuelle);
         rendreBoutonsClasses();
         await chargerEvaluationsEtRendreGrille();
       });
@@ -905,15 +1056,29 @@
     const btnAppliquer = document.getElementById("journal-btn-appliquer");
     if (btnAppliquer) {
       btnAppliquer.addEventListener("click", async () => {
-        lireMaxPeriodeActuel();
+        const val = lireMaxPeriodeActuel();
+        const coursCourant = normaliserCours(
+          document.getElementById("journal-cours")?.value || "PEDAGOGIE"
+        );
+        await enregistrerPonderation(classeSelectionnee, coursCourant, periodeActuelle, val);
         await chargerEvaluationsEtRendreGrille();
+        afficherMessageJournal(
+          `Pondération /${Math.round(val)} enregistrée pour ${coursCourant} (${periodeActuelle} — ${classeSelectionnee || "Toutes"}).`
+        );
       });
     }
 
     const maxPeriodeInput = document.getElementById("journal-max-periode");
     if (maxPeriodeInput) {
       maxPeriodeInput.addEventListener("input", recalculerTousLesTotaux);
-      maxPeriodeInput.addEventListener("change", recalculerTousLesTotaux);
+      maxPeriodeInput.addEventListener("change", async () => {
+        const val = lireMaxPeriodeActuel();
+        const coursCourant = normaliserCours(
+          document.getElementById("journal-cours")?.value || "PEDAGOGIE"
+        );
+        await enregistrerPonderation(classeSelectionnee, coursCourant, periodeActuelle, val);
+        recalculerTousLesTotaux();
+      });
     }
 
     const btnEnregistrer = document.getElementById("journal-btn-enregistrer");
