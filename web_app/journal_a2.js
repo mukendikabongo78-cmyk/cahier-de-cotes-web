@@ -2,10 +2,13 @@
   const NB_EVALUATIONS = 10;
   const BATCH_SIZE = 250;
   const STORAGE_PONDERATIONS_KEY = "cahier_cotes_ponderations_v1";
+  const STORAGE_COURS_MASQUES_KEY = "cahier_cotes_cours_masques_v1";
+  const COURS_PAR_DEFAUT = ["PEDAGOGIE", "EDUCATION CIVIQUE", "MATHEMATIQUES"];
   let periodeActuelle = "P1";
   let classeSelectionnee = "";
   let evaluationsCache = [];
-  let coursEnBaseCache = ["PEDAGOGIE", "EDUCATION CIVIQUE", "MATHEMATIQUES"];
+  let coursEnBaseCache = [...COURS_PAR_DEFAUT];
+  let coursMasquesCache = [];
   let ponderationsCache = {};
   let ponderationsChargeesDist = false;
   let modeRenommageCoursActif = false;
@@ -26,6 +29,44 @@
   function normaliserPeriode(periode) {
     const p = String(periode || "P1").trim().toUpperCase();
     return ["P1", "P2", "P3", "P4"].includes(p) ? p : "P1";
+  }
+
+  function chargerCoursMasquesLocaux() {
+    try {
+      const raw = localStorage.getItem(STORAGE_COURS_MASQUES_KEY);
+      if (!raw) return [];
+      const parsed = JSON.parse(raw);
+      if (!Array.isArray(parsed)) return [];
+      return [...new Set(parsed.map((c) => normaliserCours(c)).filter(Boolean))];
+    } catch (_) {
+      return [];
+    }
+  }
+
+  function sauvegarderCoursMasquesLocaux() {
+    try {
+      localStorage.setItem(
+        STORAGE_COURS_MASQUES_KEY,
+        JSON.stringify([...new Set(coursMasquesCache.map((c) => normaliserCours(c)).filter(Boolean))])
+      );
+    } catch (_) {}
+  }
+
+  function masquerCoursDansListe(cours) {
+    const norm = normaliserCours(cours);
+    if (!norm) return;
+    coursMasquesCache = chargerCoursMasquesLocaux();
+    if (!coursMasquesCache.includes(norm)) {
+      coursMasquesCache.push(norm);
+    }
+    sauvegarderCoursMasquesLocaux();
+  }
+
+  function demasquerCoursDansListe(cours) {
+    const norm = normaliserCours(cours);
+    if (!norm) return;
+    coursMasquesCache = chargerCoursMasquesLocaux().filter((c) => c !== norm);
+    sauvegarderCoursMasquesLocaux();
   }
 
   function cleEleve(nom, prenom, classe, postnom = "") {
@@ -317,6 +358,59 @@
     });
   }
 
+  function injecterBoutonSupprimerCours() {
+    if (document.getElementById("journal-btn-supprimer-cours")) {
+      return;
+    }
+
+    const selCours = document.getElementById("journal-select-cours");
+    if (!selCours || !selCours.parentElement) return;
+
+    const btnSup = document.createElement("button");
+    btnSup.type = "button";
+    btnSup.id = "journal-btn-supprimer-cours";
+    btnSup.className = "tab-btn";
+    btnSup.textContent = "✕";
+    btnSup.title = "Supprimer le cours sélectionné de la liste déroulante";
+    btnSup.setAttribute("aria-label", "Supprimer le cours sélectionné");
+    btnSup.style.cssText =
+      "padding:8px 11px; white-space:nowrap; font-size:0.9rem; background-color:#7f1d1d; border-color:#ef4444; color:#ffffff;";
+
+    selCours.insertAdjacentElement("afterend", btnSup);
+
+    btnSup.addEventListener("click", async () => {
+      const cibleCours = normaliserCours(selCours.value || document.getElementById("journal-cours")?.value || "");
+      if (!cibleCours) {
+        afficherMessageJournal("Aucun cours sélectionné à supprimer.", true);
+        return;
+      }
+
+      const confirme = window.confirm(
+        `Voulez-vous supprimer le cours "${cibleCours}" de la liste déroulante ?\n\nOK = Retirer proprement de la liste (les notes existantes restent protégées).`
+      );
+      if (!confirme) return;
+
+      masquerCoursDansListe(cibleCours);
+      coursEnBaseCache = coursEnBaseCache.filter((c) => normaliserCours(c) !== cibleCours);
+
+      const suivant = coursEnBaseCache[0] || "";
+      const inpCours = document.getElementById("journal-cours");
+      if (inpCours) {
+        inpCours.value = suivant;
+        rafraichirBandeDefilante("journal-cours-box");
+      }
+
+      await chargerListeCoursEnBase();
+      if (selCours && suivant) {
+        selCours.value = suivant;
+      }
+      await chargerEvaluationsEtRendreGrille();
+      afficherMessageJournal(
+        `Cours "${cibleCours}" retiré de la liste déroulante. Liste harmonisée.`
+      );
+    });
+  }
+
   async function renommerCoursEnBase(ancienCours, nouveauCours) {
     const ancienNorm = normaliserCours(ancienCours);
     const nouveauNorm = normaliserCours(nouveauCours);
@@ -431,15 +525,19 @@
       } catch (_) {}
     }
 
-    // 4. Mettre à jour le cache local des cours
+    // 4. Masquer l'ancien intitulé et mettre en avant le nouveau
+    demasquerCoursDansListe(nouveauNorm);
+    masquerCoursDansListe(ancienNorm);
+
     coursEnBaseCache = coursEnBaseCache
-      .map((c) => (normaliserCours(c) === ancienNorm ? nouveauNorm : c))
+      .filter((c) => normaliserCours(c) !== ancienNorm)
+      .concat(nouveauNorm)
       .filter((v, i, arr) => arr.indexOf(v) === i)
       .sort((a, b) => a.localeCompare(b, "fr"));
 
     return {
       ok: true,
-      message: `Cours renommé : "${ancienNorm}" → "${nouveauNorm}" (notes conservées).`,
+      message: `Cours renommé : "${ancienNorm}" → "${nouveauNorm}" (ancien intitulé retiré, notes conservées).`,
     };
   }
 
@@ -528,10 +626,16 @@
 
   async function chargerListeCoursEnBase() {
     const { url, key } = obtenirConfigSupabase();
-    const setCours = new Set(["PEDAGOGIE", "EDUCATION CIVIQUE", "MATHEMATIQUES"]);
+    coursMasquesCache = chargerCoursMasquesLocaux();
+    const setMasques = new Set(coursMasquesCache.map((c) => normaliserCours(c)));
+    const setCours = new Set(
+      COURS_PAR_DEFAUT.filter((c) => !setMasques.has(normaliserCours(c)))
+    );
 
     const coursInputVal = normaliserCours(document.getElementById("journal-cours")?.value || "");
-    if (coursInputVal) setCours.add(coursInputVal);
+    if (coursInputVal && !setMasques.has(coursInputVal)) {
+      setCours.add(coursInputVal);
+    }
 
     if (key) {
       try {
@@ -542,11 +646,17 @@
 
         if (resEval.ok) {
           const rowsEval = await resEval.json();
-          rowsEval.forEach((r) => r.cours && setCours.add(normaliserCours(r.cours)));
+          rowsEval.forEach((r) => {
+            const c = normaliserCours(r.cours);
+            if (c && !setMasques.has(c)) setCours.add(c);
+          });
         }
         if (resCotes.ok) {
           const rowsCotes = await resCotes.json();
-          rowsCotes.forEach((r) => r.cours && setCours.add(normaliserCours(r.cours)));
+          rowsCotes.forEach((r) => {
+            const c = normaliserCours(r.cours);
+            if (c && !setMasques.has(c)) setCours.add(c);
+          });
         }
       } catch (_) {
         // Conserver la liste locale en cas d'indisponibilité réseau ponctuelle
@@ -566,7 +676,9 @@
 
     const selectCours = document.getElementById("journal-select-cours");
     if (selectCours) {
-      const courant = normaliserCours(document.getElementById("journal-cours")?.value || "PEDAGOGIE");
+      const courant = normaliserCours(
+        document.getElementById("journal-cours")?.value || coursEnBaseCache[0] || ""
+      );
       selectCours.innerHTML = coursEnBaseCache
         .map((c) => {
           const esc = escapeHtml(c);
@@ -576,6 +688,7 @@
         .join("");
     }
 
+    injecterBoutonSupprimerCours();
     rafraichirBandeDefilante("journal-cours-box");
   }
 
@@ -731,8 +844,8 @@
     if (!container) return;
 
     maintenirOngletJournalVisible();
-    synchroniserPeriode();
     injecterBoutonRenommerCours();
+    injecterBoutonSupprimerCours();
 
     const cours = normaliserCours(document.getElementById("journal-cours")?.value || "PEDAGOGIE");
     const maxPeriode = appliquerPonderationPourContexte(
@@ -897,6 +1010,7 @@
   async function chargerEvaluationsEtRendreGrille() {
     maintenirOngletJournalVisible();
     injecterBoutonRenommerCours();
+    injecterBoutonSupprimerCours();
     await chargerPonderationsSupabase();
     rendreBoutonsClasses();
     await chargerListeCoursEnBase();
@@ -919,6 +1033,7 @@
       return false;
     }
 
+    demasquerCoursDansListe(cours);
     await enregistrerPonderation(classeSelectionnee, cours, periodeActuelle, lireMaxPeriodeActuel());
 
     const elevesClasse = obtenirElevesDisponibles().filter(
@@ -1211,7 +1326,9 @@
 
   function initialiserEventsJournal() {
     ponderationsCache = chargerPonderationsLocales();
+    coursMasquesCache = chargerCoursMasquesLocaux();
     injecterBoutonRenommerCours();
+    injecterBoutonSupprimerCours();
 
     const selPeriode = document.getElementById("journal-periode");
     if (selPeriode) {
@@ -1293,6 +1410,7 @@
           return;
         }
 
+        demasquerCoursDansListe(coursCourant);
         await enregistrerPonderation(classeSelectionnee, coursCourant, periodeActuelle, val);
         await chargerEvaluationsEtRendreGrille();
         afficherMessageJournal(
