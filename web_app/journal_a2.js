@@ -8,6 +8,8 @@
   let coursEnBaseCache = ["PEDAGOGIE", "EDUCATION CIVIQUE", "MATHEMATIQUES"];
   let ponderationsCache = {};
   let ponderationsChargeesDist = false;
+  let modeRenommageCoursActif = false;
+  let ancienCoursEnRenommage = "";
 
   function normaliserClasse(classe) {
     return String(classe || "")
@@ -234,6 +236,211 @@
       .replace(/"/g, "&quot;")
       .replace(/</g, "&lt;")
       .replace(/>/g, "&gt;");
+  }
+
+  function mettreAJourEtatBoutonRenommer() {
+    const btn = document.getElementById("journal-btn-renommer-cours");
+    const inp = document.getElementById("journal-cours");
+    if (!btn) return;
+    if (modeRenommageCoursActif) {
+      btn.textContent = "Annuler renommage";
+      btn.style.backgroundColor = "#b45309";
+      btn.style.borderColor = "#f59e0b";
+      btn.style.color = "#ffffff";
+      if (inp) {
+        inp.style.outline = "2px solid #f59e0b";
+        inp.style.backgroundColor = "#1e293b";
+      }
+    } else {
+      btn.textContent = "Modifier intitulé";
+      btn.style.backgroundColor = "#334155";
+      btn.style.borderColor = "#64748b";
+      btn.style.color = "#ffffff";
+      if (inp) {
+        inp.style.outline = "";
+        inp.style.backgroundColor = "";
+      }
+    }
+  }
+
+  function injecterBoutonRenommerCours() {
+    if (document.getElementById("journal-btn-renommer-cours")) {
+      mettreAJourEtatBoutonRenommer();
+      return;
+    }
+
+    const inpCours = document.getElementById("journal-cours");
+    const wrapCours = document.getElementById("journal-cours-box");
+    const cible = wrapCours || inpCours;
+    if (!cible || !cible.parentElement) return;
+
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.id = "journal-btn-renommer-cours";
+    btn.className = "tab-btn";
+    btn.title = "Renommer l'intitulé du cours sélectionné sans supprimer les notes";
+    btn.style.cssText = "padding:8px 12px; white-space:nowrap; font-size:0.85rem;";
+
+    cible.insertAdjacentElement("afterend", btn);
+    mettreAJourEtatBoutonRenommer();
+
+    btn.addEventListener("click", () => {
+      const inp = document.getElementById("journal-cours");
+      const sel = document.getElementById("journal-select-cours");
+      const courant = normaliserCours(inp?.value || sel?.value || "");
+
+      if (!modeRenommageCoursActif) {
+        if (!courant) {
+          afficherMessageJournal("Sélectionnez ou saisissez d'abord un cours à renommer.", true);
+          return;
+        }
+        modeRenommageCoursActif = true;
+        ancienCoursEnRenommage = courant;
+        mettreAJourEtatBoutonRenommer();
+        if (inp) {
+          inp.focus();
+          inp.select();
+        }
+        afficherMessageJournal(
+          `Mode renommage actif pour "${ancienCoursEnRenommage}" : saisissez le nouvel intitulé puis cliquez sur Appliquer.`
+        );
+      } else {
+        modeRenommageCoursActif = false;
+        if (inp && ancienCoursEnRenommage) {
+          inp.value = ancienCoursEnRenommage;
+          rafraichirBandeDefilante("journal-cours-box");
+        }
+        ancienCoursEnRenommage = "";
+        mettreAJourEtatBoutonRenommer();
+        afficherMessageJournal("Renommage annulé.");
+      }
+    });
+  }
+
+  async function renommerCoursEnBase(ancienCours, nouveauCours) {
+    const ancienNorm = normaliserCours(ancienCours);
+    const nouveauNorm = normaliserCours(nouveauCours);
+
+    if (!ancienNorm || !nouveauNorm) {
+      return { ok: false, message: "Intitulé de cours invalide." };
+    }
+    if (ancienNorm === nouveauNorm) {
+      return { ok: true, message: `Intitulé inchangé (${nouveauNorm}).` };
+    }
+
+    const { url, key } = obtenirConfigSupabase();
+    if (!key) {
+      return { ok: false, message: "Clé Supabase manquante pour renommer le cours." };
+    }
+
+    // 1. Renommer dans evaluations (conserve toutes les notes, dates, max_note)
+    const resEval = await fetch(
+      `${url}/rest/v1/evaluations?cours=eq.${encodeURIComponent(ancienNorm)}`,
+      {
+        method: "PATCH",
+        headers: headersJson(key, false),
+        body: JSON.stringify({
+          cours: nouveauNorm,
+          updated_at: new Date().toISOString(),
+        }),
+      }
+    );
+    if (!resEval.ok) {
+      const txt = await resEval.text();
+      return { ok: false, message: `Erreur renommage évaluations : ${txt}` };
+    }
+
+    // 2. Migrer / renommer dans cotes (gère uuid = eleve_uuid_COURS si présent)
+    try {
+      const resCotesGet = await fetch(
+        `${url}/rest/v1/cotes?cours=eq.${encodeURIComponent(ancienNorm)}&select=*`,
+        { headers: headersJson(key, false) }
+      );
+      if (resCotesGet.ok) {
+        const rowsCotes = await resCotesGet.json();
+        if (Array.isArray(rowsCotes) && rowsCotes.length > 0) {
+          const migrees = rowsCotes.map((r) => {
+            const copie = { ...r, cours: nouveauNorm, updated_at: new Date().toISOString() };
+            if (r.eleve_uuid) {
+              copie.uuid = `${r.eleve_uuid}_${nouveauNorm}`;
+            }
+            delete copie.id;
+            return copie;
+          });
+
+          for (let i = 0; i < migrees.length; i += BATCH_SIZE) {
+            const lot = migrees.slice(i, i + BATCH_SIZE);
+            const resUp = await fetch(`${url}/rest/v1/cotes?on_conflict=uuid`, {
+              method: "POST",
+              headers: headersJson(key, true),
+              body: JSON.stringify(lot),
+            });
+            if (resUp.ok) {
+              await fetch(
+                `${url}/rest/v1/cotes?cours=eq.${encodeURIComponent(ancienNorm)}`,
+                {
+                  method: "DELETE",
+                  headers: headersJson(key, false),
+                }
+              );
+            }
+          }
+        }
+      }
+    } catch (_) {
+      // Repli silencieux si la structure cotes diffère
+    }
+
+    // 3. Migrer config_ponderations côté Supabase + localStorage
+    ponderationsCache = { ...chargerPonderationsLocales(), ...ponderationsCache };
+    const nouvellesPond = {};
+    const misesAJourDist = [];
+    Object.keys(ponderationsCache).forEach((cle) => {
+      const parts = cle.split("|");
+      if (parts.length === 3 && parts[1] === ancienNorm) {
+        const nouvelleCle = clePonderation(parts[0], nouveauNorm, parts[2]);
+        nouvellesPond[nouvelleCle] = ponderationsCache[cle];
+        misesAJourDist.push({
+          classe: parts[0],
+          cours: nouveauNorm,
+          periode: parts[2],
+          max_periode: ponderationsCache[cle],
+          updated_at: new Date().toISOString(),
+        });
+      } else {
+        nouvellesPond[cle] = ponderationsCache[cle];
+      }
+    });
+    ponderationsCache = nouvellesPond;
+    sauvegarderPonderationsLocales();
+
+    if (misesAJourDist.length > 0) {
+      try {
+        await fetch(`${url}/rest/v1/config_ponderations?on_conflict=classe,cours,periode`, {
+          method: "POST",
+          headers: headersJson(key, true),
+          body: JSON.stringify(misesAJourDist),
+        });
+        await fetch(
+          `${url}/rest/v1/config_ponderations?cours=eq.${encodeURIComponent(ancienNorm)}`,
+          {
+            method: "DELETE",
+            headers: headersJson(key, false),
+          }
+        );
+      } catch (_) {}
+    }
+
+    // 4. Mettre à jour le cache local des cours
+    coursEnBaseCache = coursEnBaseCache
+      .map((c) => (normaliserCours(c) === ancienNorm ? nouveauNorm : c))
+      .filter((v, i, arr) => arr.indexOf(v) === i)
+      .sort((a, b) => a.localeCompare(b, "fr"));
+
+    return {
+      ok: true,
+      message: `Cours renommé : "${ancienNorm}" → "${nouveauNorm}" (notes conservées).`,
+    };
   }
 
   // Active une vraie bande défilante animée quand le texte dépasse la case et n'est pas en édition
@@ -525,6 +732,7 @@
 
     maintenirOngletJournalVisible();
     synchroniserPeriode();
+    injecterBoutonRenommerCours();
 
     const cours = normaliserCours(document.getElementById("journal-cours")?.value || "PEDAGOGIE");
     const maxPeriode = appliquerPonderationPourContexte(
@@ -688,6 +896,7 @@
 
   async function chargerEvaluationsEtRendreGrille() {
     maintenirOngletJournalVisible();
+    injecterBoutonRenommerCours();
     await chargerPonderationsSupabase();
     rendreBoutonsClasses();
     await chargerListeCoursEnBase();
@@ -1002,6 +1211,7 @@
 
   function initialiserEventsJournal() {
     ponderationsCache = chargerPonderationsLocales();
+    injecterBoutonRenommerCours();
 
     const selPeriode = document.getElementById("journal-periode");
     if (selPeriode) {
@@ -1019,6 +1229,9 @@
     const selCours = document.getElementById("journal-select-cours");
     if (selCours) {
       selCours.addEventListener("change", async () => {
+        modeRenommageCoursActif = false;
+        ancienCoursEnRenommage = "";
+        mettreAJourEtatBoutonRenommer();
         const inpCours = document.getElementById("journal-cours");
         if (inpCours && selCours.value) {
           inpCours.value = selCours.value;
@@ -1034,7 +1247,9 @@
       const coursCourant = normaliserCours(
         document.getElementById("journal-cours")?.value || "PEDAGOGIE"
       );
-      appliquerPonderationPourContexte(classeSelectionnee, coursCourant, periodeActuelle);
+      if (!modeRenommageCoursActif) {
+        appliquerPonderationPourContexte(classeSelectionnee, coursCourant, periodeActuelle);
+      }
       recalculerTousLesTotaux();
     });
 
@@ -1057,9 +1272,27 @@
     if (btnAppliquer) {
       btnAppliquer.addEventListener("click", async () => {
         const val = lireMaxPeriodeActuel();
-        const coursCourant = normaliserCours(
-          document.getElementById("journal-cours")?.value || "PEDAGOGIE"
-        );
+        const inpCours = document.getElementById("journal-cours");
+        const coursCourant = normaliserCours(inpCours?.value || "PEDAGOGIE");
+
+        if (modeRenommageCoursActif && ancienCoursEnRenommage) {
+          const resRenom = await renommerCoursEnBase(ancienCoursEnRenommage, coursCourant);
+          modeRenommageCoursActif = false;
+          ancienCoursEnRenommage = "";
+          mettreAJourEtatBoutonRenommer();
+          if (!resRenom.ok) {
+            afficherMessageJournal(resRenom.message, true);
+            return;
+          }
+          await enregistrerPonderation(classeSelectionnee, coursCourant, periodeActuelle, val);
+          if (window.CoteA6 && typeof window.CoteA6.rafraichir === "function") {
+            await window.CoteA6.rafraichir();
+          }
+          await chargerEvaluationsEtRendreGrille();
+          afficherMessageJournal(resRenom.message);
+          return;
+        }
+
         await enregistrerPonderation(classeSelectionnee, coursCourant, periodeActuelle, val);
         await chargerEvaluationsEtRendreGrille();
         afficherMessageJournal(
