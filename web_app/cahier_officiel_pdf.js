@@ -282,11 +282,15 @@
     coteIndex,
     pondJson,
     pageNum,
-    totalPages
+    totalPages,
+    pagination = {}
   ) {
     const W = 210;
     const H = 297;
     const m = 6;
+    const startIdx = Number(pagination.startIdx || 0);
+    const endIdx = Number(pagination.endIdx ?? Math.max(elevesCl.length, 10));
+    const estSuite = Boolean(pagination.estSuite);
 
     doc.setDrawColor(27, 54, 93);
     doc.setLineWidth(0.45);
@@ -295,7 +299,8 @@
     doc.setFont("times", "bold");
     doc.setFontSize(12);
     doc.setTextColor(27, 54, 93);
-    doc.text(`${cfg.ecole || ""} — ${classe} | ${cours} | S${semestre}`, m + 2.5, m + 6.5);
+    const suffixeSuite = estSuite ? " (suite)" : "";
+    doc.text(`${cfg.ecole || ""} — ${classe} | ${cours} | S${semestre}${suffixeSuite}`, m + 2.5, m + 6.5);
 
     const pA = semestre === 1 ? "P1" : "P3";
     const pB = semestre === 1 ? "P2" : "P4";
@@ -356,12 +361,11 @@
       ligneMax.push(`/${fmtNonZero(pondExam)}`, `/${fmtNonZero(maxSem)}`, `/${fmtNonZero(maxGen)}`);
     }
 
-    const nbLignes = Math.max(elevesCl.length, 10);
     const rows = [entetes, ligneDate, ligneNature, ligneMax];
-
     const stylesCellules = [];
-    for (let i = 0; i < nbLignes; i++) {
-      const rIdx = 4 + i;
+
+    for (let i = startIdx; i < endIdx; i++) {
+      const rIdx = rows.length;
       const row = [String(i + 1)];
       if (i < elevesCl.length) {
         const el = elevesCl[i];
@@ -479,6 +483,7 @@
     const widths = [wNum, wEleve, ...Array.from({ length: nbDyn }, () => wDyn)];
     const hRow = 6.2;
     let y = m + 10.5;
+    const yLimite = H - m - 8.5;
 
     const mapStyle = new Map();
     for (const [r, cIdx, rgb, st] of stylesCellules) {
@@ -486,6 +491,7 @@
     }
 
     for (let r = 0; r < rows.length; r++) {
+      if (r >= 4 && y + hRow > yLimite) break;
       let x = m + 1.5;
       for (let cIdx = 0; cIdx < rows[r].length; cIdx++) {
         const wCell = widths[cIdx];
@@ -640,31 +646,58 @@
       );
     }
 
-    const totalPages = paires.length * 2;
+    const hRow = 6.2;
+    const yDebut = 6 + 10.5;
+    const yLimite = 297 - 6 - 8.5;
+    const lignesEnTete = 4;
+    const maxElevesParPage = Math.max(1, Math.floor((yLimite - yDebut) / hRow) - lignesEnTete);
+
+    const pagesPlan = [];
+    for (const [cl, co] of paires) {
+      const elevesCl = elevesParClasse.get(cl) || [];
+      const totalEleves = Math.max(elevesCl.length, 10);
+      for (const sem of [1, 2]) {
+        let startIdx = 0;
+        let part = 0;
+        while (startIdx < totalEleves) {
+          const endIdx = Math.min(startIdx + maxElevesParPage, totalEleves);
+          pagesPlan.push({
+            cl,
+            co,
+            sem,
+            elevesCl,
+            startIdx,
+            endIdx,
+            estSuite: part > 0,
+          });
+          startIdx = endIdx;
+          part += 1;
+        }
+      }
+    }
+
+    const totalPages = pagesPlan.length;
     const doc = new jspdfLib({ orientation: "portrait", unit: "mm", format: "a4" });
     dessinerCouverture(doc, cfg);
 
-    let pageNum = 1;
-    for (const [cl, co] of paires) {
-      const elevesCl = elevesParClasse.get(cl) || [];
-      for (const sem of [1, 2]) {
-        doc.addPage("a4", "portrait");
-        dessinerPageSemestre(
-          doc,
-          cfg,
-          cl,
-          co,
-          sem,
-          elevesCl,
-          evalIndex,
-          metaIndex,
-          coteIndex,
-          pondJson,
-          pageNum,
-          totalPages
-        );
-        pageNum += 1;
-      }
+    for (let idx = 0; idx < pagesPlan.length; idx++) {
+      const p = pagesPlan[idx];
+      doc.addPage("a4", "portrait");
+      dessinerPageSemestre(
+        doc,
+        cfg,
+        p.cl,
+        p.co,
+        p.sem,
+        p.elevesCl,
+        evalIndex,
+        metaIndex,
+        coteIndex,
+        pondJson,
+        idx + 1,
+        totalPages,
+        { startIdx: p.startIdx, endIdx: p.endIdx, estSuite: p.estSuite }
+      );
     }
 
     const anneeSafe = String(cfg.annee_scolaire || "2026-2027").replace(/\s+/g, "_");
