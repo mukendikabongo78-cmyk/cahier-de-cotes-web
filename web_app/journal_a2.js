@@ -1318,6 +1318,7 @@
   }
 
   async function synchroniserToutComplet() {
+    ponderationsChargeesDist = false;
     if (typeof chargerDonnees === "function") {
       await chargerDonnees();
     }
@@ -1329,6 +1330,17 @@
     coursMasquesCache = chargerCoursMasquesLocaux();
     injecterBoutonRenommerCours();
     injecterBoutonSupprimerCours();
+
+    const btnPdfCahier = document.getElementById("journal-btn-pdf-cahier");
+    if (btnPdfCahier) {
+      btnPdfCahier.addEventListener("click", () => {
+        if (window.CahierOfficielPopup && typeof window.CahierOfficielPopup.ouvrir === "function") {
+          window.CahierOfficielPopup.ouvrir();
+        } else {
+          afficherMessageJournal("Module PDF Cahier indisponible.", true);
+        }
+      });
+    }
 
     const selPeriode = document.getElementById("journal-periode");
     if (selPeriode) {

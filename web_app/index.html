@@ -229,7 +229,10 @@
 
     <!-- Onglet 2 : Journal (A2) -->
     <section id="tab-journal" class="tab-panel card hidden">
-      <h3>Journal des Travaux (Registre A2)</h3>
+      <div style="display:flex; justify-content:space-between; align-items:center; gap:10px; flex-wrap:wrap; margin-bottom:8px;">
+        <h3 style="margin:0;">Journal des Travaux (Registre A2)</h3>
+        <button type="button" id="journal-btn-pdf-cahier" class="btn btn-success">PDF Cahier</button>
+      </div>
       <div class="journal-filter-row">
         <div id="journal-cours-box" class="journal-scroll-box" title="Cours">
           <input type="text" id="journal-cours" class="journal-real-input" list="journal-liste-cours" placeholder="Cours (ex: PEDAGOGIE, CIVISME)" value="PEDAGOGIE" />
@@ -323,6 +326,8 @@
   <script src="ecole.js"></script>
   <script src="cartes_pdf.js"></script>
   <script src="cote_a6.js"></script>
+  <script src="cahier_officiel_popup.js"></script>
+  <script src="cahier_officiel_pdf.js"></script>
   <script src="journal_a2.js"></script>
   <script src="sync_web.js"></script>
   <script src="app.js"></script>
