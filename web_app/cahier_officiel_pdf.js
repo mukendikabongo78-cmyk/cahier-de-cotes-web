@@ -90,19 +90,36 @@
         eleves: typeof tousLesEleves !== "undefined" && Array.isArray(tousLesEleves) ? tousLesEleves : [],
         evaluations: [],
         cotes: [],
+        ponderationsDist: {},
       };
     }
 
-    const [resEleves, resEval, resCotes] = await Promise.all([
+    const [resEleves, resEval, resCotes, resPond] = await Promise.all([
       fetch(`${url}/rest/v1/eleves?select=*`, { headers: headersSupabase(key) }),
       fetch(`${url}/rest/v1/evaluations?select=*`, { headers: headersSupabase(key) }),
       fetch(`${url}/rest/v1/cotes?select=*`, { headers: headersSupabase(key) }),
+      fetch(`${url}/rest/v1/config_ponderations?select=*`, { headers: headersSupabase(key) }).catch(() => null),
     ]);
 
     const eleves = resEleves.ok ? await resEleves.json() : [];
     const evaluations = resEval.ok ? await resEval.json() : [];
     const cotes = resCotes.ok ? await resCotes.json() : [];
-    return { eleves, evaluations, cotes };
+    const ponderationsDist = {};
+
+    if (resPond && resPond.ok) {
+      const rowsPond = await resPond.json();
+      if (Array.isArray(rowsPond)) {
+        for (const r of rowsPond) {
+          const val = Number(r.max_periode);
+          if (!Number.isNaN(val) && val > 0) {
+            const cle = `${normaliserClasse(r.classe || "GLOBAL")}|${normaliserCours(r.cours)}|${normaliserPeriode(r.periode)}`;
+            ponderationsDist[cle] = val;
+          }
+        }
+      }
+    }
+
+    return { eleves, evaluations, cotes, ponderationsDist };
   }
 
   function resoudrePonderation(pondJson, classe, cours, periode, maxObs, defaut = 10) {
@@ -520,7 +537,7 @@
     doc.text(`Page ${pageNum} / ${totalPages}`, W - m - 2.5, H - 3.5, { align: "right" });
   }
 
-  async function exporterPdf(configCouverture) {
+  async function exporterPdf(configCouverture, options = {}) {
     const jspdfLib = window.jspdf && window.jspdf.jsPDF;
     if (!jspdfLib) {
       throw new Error("jsPDF n'est pas chargé dans index.html.");
@@ -530,8 +547,17 @@
       ...(window.CahierOfficielPopup ? window.CahierOfficielPopup.chargerConfig() : {}),
       ...(configCouverture || {}),
     };
-    const pondJson = chargerPonderationsLocales();
-    const { eleves, evaluations, cotes } = await chargerDonneesDistante();
+
+    const rawSelection =
+      (options && Array.isArray(options.coursSelectionnes) ? options.coursSelectionnes : null) ||
+      (Array.isArray(cfg.coursSelectionnes) ? cfg.coursSelectionnes : null);
+    const coursSelectionnes = rawSelection
+      ? new Set(rawSelection.map((c) => normaliserCours(c)).filter(Boolean))
+      : null;
+
+    const pondLocale = chargerPonderationsLocales();
+    const { eleves, evaluations, cotes, ponderationsDist } = await chargerDonneesDistante();
+    const pondJson = { ...(ponderationsDist || {}), ...(pondLocale || {}) };
 
     const elevesParClasse = new Map();
     const idVersClasse = new Map();
@@ -583,13 +609,35 @@
       }
     }
 
+    // Inclure également les associations [classe, cours] connues dans les pondérations pour les cours cochés
+    if (coursSelectionnes && coursSelectionnes.size > 0) {
+      for (const cle of Object.keys(pondJson)) {
+        const parts = cle.split("|");
+        if (parts.length < 2) continue;
+        const cl = normaliserClasse(parts[0]);
+        const co = normaliserCours(parts[1]);
+        if (!cl || cl === "GLOBAL" || !co || !coursSelectionnes.has(co)) continue;
+        if (elevesParClasse.has(cl)) {
+          if (!coursAvecNotes.has(cl)) coursAvecNotes.set(cl, new Set());
+          coursAvecNotes.get(cl).add(co);
+        }
+      }
+    }
+
     const paires = [];
     for (const cl of [...elevesParClasse.keys()].sort((a, b) => a.localeCompare(b, "fr"))) {
       const setCo = coursAvecNotes.get(cl);
       if (!setCo || !setCo.size) continue;
       for (const co of [...setCo].sort((a, b) => a.localeCompare(b, "fr"))) {
+        if (coursSelectionnes && !coursSelectionnes.has(co)) continue;
         paires.push([cl, co]);
       }
+    }
+
+    if (coursSelectionnes && paires.length === 0) {
+      throw new Error(
+        `Aucune donnée (notes, cotes ou pondérations) trouvée pour : ${[...coursSelectionnes].join(", ")}.`
+      );
     }
 
     const totalPages = paires.length * 2;
